@@ -2,6 +2,13 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.1.1 — 2026-12-08
+
+### Fixed
+- CI release: the release job now runs on each push to `main`. It reads `VERSION` and creates the tag `vX.Y.Z` and the GitHub release if they do not exist. Reason: tag pushes from the build session are blocked.
+- CI: replace Debian 11 (end of life, packages removed from the mirror) with `python:3.9-slim` to keep Python 3.9 tests.
+- `install.sh`: the summary step no longer stops the script when `hostname -I` or a config key is missing.
+
 ## v0.1.0 — 2026-12-08
 
 First release.

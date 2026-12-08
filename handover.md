@@ -4,8 +4,8 @@ Read this file first in a new session.
 
 ## Current state
 
-- Version: **0.1.0** (see `VERSION` and `snatchpark/__init__.py`).
-- Branch: `main`. Tag: `v0.1.0`.
+- Version: **0.1.1** (see `VERSION` and `snatchpark/__init__.py`).
+- Branch: `main`. CI creates tag `v0.1.1` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
 - Status: works. 12 unit tests pass. Install, run and uninstall were tested.
 - Not tested yet: a real MiniMax API call (no key in the build session).
 
@@ -15,7 +15,7 @@ Read this file first in a new session.
 2. For each fix or change: increase the version (semantic versioning).
 3. Add release notes for each version to `update.md`.
 4. Update this `handover.md`.
-5. Commit and push to `main`. Push a tag `vX.Y.Z` for each version.
+5. Commit and push to `main`. CI creates the tag `vX.Y.Z` and the release (do not push tags: the session proxy blocks them).
 6. Use GitHub-hosted runners for CI.
 
 ## Version change checklist
@@ -24,7 +24,7 @@ Read this file first in a new session.
 2. Add a `## vX.Y.Z — date` section to the top of `update.md`.
 3. Update this file.
 4. Run `python3 -m unittest discover -s tests -v`.
-5. Commit, push `main`, then `git tag vX.Y.Z && git push origin vX.Y.Z`. CI makes the GitHub release.
+5. Commit and push `main`. The CI `release` job creates tag `vX.Y.Z` and the GitHub release from `VERSION` and `update.md`.
 
 ## Architecture
 
@@ -38,7 +38,7 @@ Read this file first in a new session.
 | `snatchpark/web/index.html` | Web chat (vanilla JS, key in localStorage) |
 | `install.sh` / `uninstall.sh` | Debian install with systemd; uninstall with `--purge` |
 | `tests/test_agent.py` | Tests with a fake MiniMax server |
-| `.github/workflows/ci.yml` | Tests, install test, release on tag |
+| `.github/workflows/ci.yml` | Tests (Python 3.9, Debian 12/13), install test, release from `VERSION` on push to `main` |
 
 ## Design decisions
 

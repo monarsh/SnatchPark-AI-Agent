@@ -102,4 +102,4 @@ To run a model locally on the Intel CPU, start an OpenAI-compatible server (for 
 python3 -m unittest discover -s tests -v
 ```
 
-CI runs on GitHub-hosted runners: tests on Debian 11, 12 and 13, and an install/uninstall test. A `v*` tag makes a GitHub release.
+CI runs on GitHub-hosted runners: tests on Python 3.9, Debian 12 and Debian 13, and an install/uninstall test. Each push to `main` with a new `VERSION` makes a tag and a GitHub release.
