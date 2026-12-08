@@ -2,6 +2,18 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.4.0 — 2026-12-08
+
+### Fixed
+- Chat failed with `HTTP 404: This model is unavailable for free`. OpenRouter ended all free MiniMax models.
+
+### Changed
+- OpenRouter default model is now `nvidia/nemotron-3-ultra-550b-a55b:free` (free, tool calls, 1M context). Fallbacks: `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3.5-lightning:free`, `openrouter/free`.
+- `install.sh` changes an old `minimax/...:free` config to the new defaults.
+
+### Added
+- Live free-model discovery (OpenRouter): if all configured models fail, the agent reads the model list and tries free models with tool support. Settings: `AUTO_FREE_MODELS`, `FREE_MODEL_PREFER`, `FREE_MODEL_EXCLUDE` (default excludes Gemma, Qwen and stealth models).
+
 ## v0.3.0 — 2026-12-08
 
 ### Added

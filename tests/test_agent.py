@@ -36,6 +36,26 @@ class FakeMiniMax(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        models = [
+            {"id": "paid/model", "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+             "supported_parameters": ["tools"], "context_length": 100},
+            {"id": "free/no-tools:free", "pricing": {"prompt": "0", "completion": "0"},
+             "supported_parameters": [], "context_length": 100},
+            {"id": "google/gemma-x:free", "pricing": {"prompt": "0", "completion": "0"},
+             "supported_parameters": ["tools"], "context_length": 900},
+            {"id": "openrouter/free", "pricing": {"prompt": "0", "completion": "0"},
+             "supported_parameters": ["tools"], "context_length": 800},
+            {"id": "nvidia/agent:free", "pricing": {"prompt": "0", "completion": "0"},
+             "supported_parameters": ["tools"], "context_length": 500},
+        ]
+        out = json.dumps({"data": models}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeMiniMax.requests.append(body)
@@ -195,6 +215,21 @@ class TestModelFallback(Base):
         agent = Agent(self.cfg, MemoryStore(self.cfg.db_path), MiniMaxClient(self.cfg))
         self.assertTrue(agent.chat("hello")["reply"].startswith("MEMS:"))
         self.assertNotIn("tools", FakeMiniMax.requests[-1])
+
+    def test_discovers_free_models_when_all_configured_fail(self):
+        self.cfg.minimax_model = "MiniMax-Gone"
+        self.cfg.minimax_fallback_models = "Busy"
+        llm = MiniMaxClient(self.cfg)
+        llm._is_openrouter = lambda: True
+        self.assertEqual(llm.discover_free_models(), ["nvidia/agent:free", "openrouter/free"])
+        llm.chat([{"role": "user", "content": "hi"}])
+        self.assertEqual(llm.active_model, "nvidia/agent:free")
+
+    def test_no_discovery_when_disabled(self):
+        self.cfg.auto_free_models = False
+        llm = MiniMaxClient(self.cfg)
+        llm._is_openrouter = lambda: True
+        self.assertEqual(llm.discover_free_models(), [])
 
     def test_error_when_no_model_is_available(self):
         from snatchpark.llm import LLMError

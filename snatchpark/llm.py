@@ -55,6 +55,47 @@ class MiniMaxClient:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.active_model = cfg.minimax_model
+        self._free_cache: list = []
+        self._free_cache_time = 0.0
+
+    def _is_openrouter(self) -> bool:
+        return "openrouter.ai" in self.cfg.minimax_base_url
+
+    def discover_free_models(self) -> list:
+        """Read the live model list (OpenRouter) and return free models that support tool calls.
+
+        Only used when the base URL is OpenRouter and AUTO_FREE_MODELS is on. Cached for 1 hour.
+        """
+        if not (self.cfg.auto_free_models and self._is_openrouter()):
+            return []
+        if self._free_cache and time.time() - self._free_cache_time < 3600:
+            return self._free_cache
+        url = self.cfg.minimax_base_url.rstrip("/") + "/models"
+        try:
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8")).get("data") or []
+        except (OSError, ValueError) as exc:
+            log.warning("Cannot read the free model list: %s", exc)
+            return []
+        exclude = [e.strip().lower() for e in self.cfg.free_model_exclude.split(",") if e.strip()]
+        prefer = [w.strip().lower() for w in self.cfg.free_model_prefer.split(",") if w.strip()]
+        found = []
+        for m in data:
+            mid = str(m.get("id", ""))
+            price = m.get("pricing") or {}
+            params = m.get("supported_parameters") or []
+            if str(price.get("prompt")) != "0" or str(price.get("completion")) != "0":
+                continue
+            if "tools" not in params or any(e in mid.lower() for e in exclude):
+                continue
+            rank = next((i for i, w in enumerate(prefer) if w in mid.lower()), len(prefer))
+            found.append((mid == "openrouter/free", rank, -int(m.get("context_length") or 0), mid))
+        # Preferred models first, then the largest context, the random router last.
+        found.sort()
+        self._free_cache = [item[-1] for item in found]
+        self._free_cache_time = time.time()
+        log.info("Free models with tool support: %s", ", ".join(self._free_cache) or "(none)")
+        return self._free_cache
 
     def candidate_models(self) -> list:
         models = [self.active_model, self.cfg.minimax_model]
@@ -67,9 +108,27 @@ class MiniMaxClient:
         return out
 
     def chat(self, messages: list, tools: list | None = None) -> dict:
-        """Call the model. If MiniMax says the model is gone, try the fallback models in order."""
+        """Call the model. If a model is gone or rate limited, try the fallback models in order.
+
+        If all configured models fail on OpenRouter, try the free models from the live model list.
+        """
         last: LLMError | None = None
-        for model in self.candidate_models():
+        tried: set = set()
+        queue = self.candidate_models() + ["__discover__"]
+        while queue:
+            model = queue.pop(0)
+            if model == "__discover__":
+                extra = [m for m in self.discover_free_models() if m not in tried]
+                if extra:
+                    log.warning("All configured models failed. Trying free models from the live list.")
+                    picked = extra[:5]
+                    if "openrouter/free" in extra and "openrouter/free" not in picked:
+                        picked.append("openrouter/free")
+                    queue.extend(picked)
+                continue
+            if model in tried:
+                continue
+            tried.add(model)
             try:
                 try:
                     msg = self._chat_model(model, messages, tools)

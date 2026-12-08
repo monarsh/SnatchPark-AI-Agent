@@ -1,6 +1,6 @@
 # SnatchPark AI Agent
 
-An AI agent that uses the MiniMax model. It runs on a headless Debian server with an Intel (x86_64) CPU.
+An AI agent that uses MiniMax (paid) or free OpenRouter models such as NVIDIA Nemotron 3 Ultra. It runs on a headless Debian server with an Intel (x86_64) CPU.
 
 - **Web chat**: a browser page at `http://SERVER:8088/`.
 - **API chat**: a REST API and an OpenAI-compatible API.
@@ -12,12 +12,12 @@ An AI agent that uses the MiniMax model. It runs on a headless Debian server wit
 ```bash
 git clone https://github.com/monarsh/SnatchPark-AI-Agent.git
 cd SnatchPark-AI-Agent
-sudo ./install.sh --openrouter-key YOUR_OPENROUTER_KEY   # free MiniMax models
+sudo ./install.sh --openrouter-key YOUR_OPENROUTER_KEY   # free models (NVIDIA Nemotron 3 Ultra)
 # or
 sudo ./install.sh --minimax-key YOUR_MINIMAX_KEY         # paid MiniMax API
 ```
 
-- Free key: https://openrouter.ai/keys (no payment needed). Default model `minimax/minimax-m3:free`.
+- Free key: https://openrouter.ai/keys (no payment needed). Default model `nvidia/nemotron-3-ultra-550b-a55b:free`.
 - Paid key: https://platform.minimax.io. Default model `MiniMax-M3`.
 
 To change the provider later, run the installer again with the other option. Memory and the agent API key do not change.
@@ -101,14 +101,15 @@ print(r.choices[0].message.content)
 
 | Provider | Cost | `MINIMAX_BASE_URL` | `MINIMAX_MODEL` |
 |---|---|---|---|
-| OpenRouter | Free (`:free` models, rate limited) | `https://openrouter.ai/api/v1` | `minimax/minimax-m3:free` |
+| OpenRouter | Free (`:free` models, rate limited) | `https://openrouter.ai/api/v1` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
 | MiniMax | Paid | `https://api.minimax.io/v1` | `MiniMax-M3` |
 | Local server | Free, needs much RAM | `http://127.0.0.1:8080/v1` | your model |
 
 - If a model is gone (404) or rate limited (429), the agent tries the models in `MINIMAX_FALLBACK_MODELS` in order.
 - If a model does not support tools, the agent answers without the memory tools for that call. Memories in the prompt still work.
 - OpenRouter free models have daily request limits. The provider can log free requests: do not send secrets.
-- OpenRouter can stop a free model at any time. Then update `MINIMAX_MODEL` with a model from https://openrouter.ai/models?q=minimax.
+- OpenRouter can stop a free model at any time. If all configured models fail, the agent reads the live OpenRouter list and tries free models with tool support (`AUTO_FREE_MODELS=true`). `FREE_MODEL_PREFER` sets the order and `FREE_MODEL_EXCLUDE` (default `gemma,qwen,...`) blocks models.
+- Config names start with `MINIMAX_` for history. They work for every provider.
 - A full MiniMax model needs more than 128 GB RAM at 4-bit, so a local server on the Intel CPU is not practical for it.
 
 ## Development

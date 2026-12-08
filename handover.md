@@ -4,11 +4,13 @@ Read this file first in a new session.
 
 ## Current state
 
-- Version: **0.3.0** (see `VERSION` and `snatchpark/__init__.py`).
-- Branch: `main`. CI creates tag `v0.3.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
-- Status: works. 16 unit tests pass. Install, run and uninstall were tested.
+- Version: **0.4.0** (see `VERSION` and `snatchpark/__init__.py`).
+- Branch: `main`. CI creates tag `v0.4.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
+- Status: works. 18 unit tests pass. Install, run and uninstall were tested.
 - The user tested a real MiniMax call: `MiniMax-M2` returned 404 (model removed). v0.2.0 uses `MiniMax-M3` with fallback. **Confirmed by the user: chat works on the real server with `MiniMax-M3`.**
-- Then the MiniMax account returned HTTP 402 (no credit). The user wants a free model. v0.3.0 adds OpenRouter free MiniMax models (`--openrouter-key`). Not yet confirmed by the user.
+- Then the MiniMax account returned HTTP 402 (no credit). The user wants a free model. v0.3.0 added OpenRouter free MiniMax models, but OpenRouter ended them (404 "unavailable for free").
+- v0.4.0: default `nvidia/nemotron-3-ultra-550b-a55b:free`. The user asked for a free agentic model and said: not Gemma, not Qwen. Not yet confirmed by the user.
+- The user runs the agent with an OpenRouter key.
 - Not tested in the build session: a real MiniMax API call (no key).
 
 ## Working rules from the user
@@ -50,6 +52,7 @@ Read this file first in a new session.
 - Providers: config names stay `MINIMAX_*` for all providers (MiniMax, OpenRouter, local). `install.sh --openrouter-key` or `--minimax-key` sets URL, key, model and fallbacks.
 - Model fallback (`MINIMAX_FALLBACK_MODELS`): on 404 (model gone) or 429 (rate limit) the client tries the next model. Free OpenRouter models change often.
 - If a model does not support tools, the client retries the same call without tools.
+- Free-model discovery (`discover_free_models` in `llm.py`): OpenRouter only. Reads `GET /models`, keeps price 0 + `tools` support, removes `FREE_MODEL_EXCLUDE`, sorts by `FREE_MODEL_PREFER`. Cache 1 hour. Used only after all configured models fail.
 - Memory search is keyword overlap, not embeddings. Simple and has no dependencies.
 
 ## Ideas for next versions

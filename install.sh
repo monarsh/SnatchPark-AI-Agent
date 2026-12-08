@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SnatchPark AI Agent installer for headless Debian (Intel/AMD x86_64).
 # Usage: sudo ./install.sh [--openrouter-key KEY | --minimax-key KEY] [--port PORT] [--host HOST] [--model MODEL] [--no-start]
-#   --openrouter-key : free MiniMax models through OpenRouter (https://openrouter.ai/keys)
+#   --openrouter-key : free models through OpenRouter, default NVIDIA Nemotron 3 Ultra (https://openrouter.ai/keys)
 #   --minimax-key    : paid MiniMax API (https://platform.minimax.io)
 set -euo pipefail
 
@@ -105,6 +105,12 @@ if [[ ! -f "$CONF_FILE" ]]; then
 else
   info "Keeping existing config ${CONF_FILE}."
 fi
+# Migration: OpenRouter ended the free MiniMax models (v0.3.0 defaults).
+if grep -qE '^MINIMAX_MODEL=minimax/.*:free[[:space:]]*$' "$CONF_FILE"; then
+  info "Free MiniMax models ended. Changing to nvidia/nemotron-3-ultra-550b-a55b:free ..."
+  set_conf MINIMAX_MODEL "nvidia/nemotron-3-ultra-550b-a55b:free"
+  set_conf MINIMAX_FALLBACK_MODELS "nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free,openrouter/free"
+fi
 # Migration: MiniMax removed MiniMax-M2 from its API.
 if grep -qE '^MINIMAX_MODEL=MiniMax-M2[[:space:]]*$' "$CONF_FILE"; then
   info "Changing MINIMAX_MODEL from MiniMax-M2 (removed by MiniMax) to MiniMax-M3 ..."
@@ -118,11 +124,11 @@ if [[ -n "$MINIMAX_KEY" ]]; then
   set_conf MINIMAX_FALLBACK_MODELS "MiniMax-M4,MiniMax-M3,MiniMax-M2.7,MiniMax-M2.5"
 fi
 if [[ -n "$OPENROUTER_KEY" ]]; then
-  info "Provider: OpenRouter, free MiniMax models."
+  info "Provider: OpenRouter, free models (default NVIDIA Nemotron 3 Ultra)."
   set_conf MINIMAX_API_KEY "$OPENROUTER_KEY"
   set_conf MINIMAX_BASE_URL "https://openrouter.ai/api/v1"
-  set_conf MINIMAX_MODEL "minimax/minimax-m3:free"
-  set_conf MINIMAX_FALLBACK_MODELS "minimax/minimax-m3.1-flash:free,minimax/minimax-m2.7:free,minimax/minimax-m2.5:free"
+  set_conf MINIMAX_MODEL "nvidia/nemotron-3-ultra-550b-a55b:free"
+  set_conf MINIMAX_FALLBACK_MODELS "nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free,openrouter/free"
 fi
 [[ -n "$PORT" ]] && set_conf AGENT_PORT "$PORT"
 [[ -n "$HOST" ]] && set_conf AGENT_HOST "$HOST"
@@ -196,5 +202,5 @@ info "API key  : ${CONF_KEY}"
 info "Config   : ${CONF_FILE}"
 info "Memory   : ${DATA_DIR}/memory.db"
 if [[ -z "$CONF_MM" ]]; then
-  info "NEXT STEP: run the installer again with --openrouter-key KEY (free) or --minimax-key KEY (paid)."
+  info "NEXT STEP: run the installer again with --openrouter-key KEY (free models) or --minimax-key KEY (paid MiniMax)."
 fi
