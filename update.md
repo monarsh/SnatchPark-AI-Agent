@@ -2,6 +2,16 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.2.0 — 2026-12-08
+
+### Fixed
+- Chat failed with `HTTP 404: The model "MiniMax-M2" is no longer available. (2069)`. MiniMax removed `MiniMax-M2` from its API. The default model is now `MiniMax-M3`.
+- `install.sh` changes `MINIMAX_MODEL=MiniMax-M2` to `MiniMax-M3` in an existing config.
+
+### Added
+- Model fallback: if MiniMax says a model is not available, the agent tries the models in `MINIMAX_FALLBACK_MODELS` (default `MiniMax-M4,MiniMax-M3,MiniMax-M2.7,MiniMax-M2.5`) and keeps the first model that works.
+- `/health` shows the model in use.
+
 ## v0.1.1 — 2026-12-08
 
 ### Fixed

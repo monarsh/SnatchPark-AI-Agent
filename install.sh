@@ -100,6 +100,11 @@ if [[ ! -f "$CONF_FILE" ]]; then
 else
   info "Keeping existing config ${CONF_FILE}."
 fi
+# Migration: MiniMax removed MiniMax-M2 from its API.
+if grep -qE '^MINIMAX_MODEL=MiniMax-M2[[:space:]]*$' "$CONF_FILE"; then
+  info "Changing MINIMAX_MODEL from MiniMax-M2 (removed by MiniMax) to MiniMax-M3 ..."
+  set_conf MINIMAX_MODEL MiniMax-M3
+fi
 [[ -n "$MINIMAX_KEY" ]] && set_conf MINIMAX_API_KEY "$MINIMAX_KEY"
 [[ -n "$PORT" ]] && set_conf AGENT_PORT "$PORT"
 [[ -n "$HOST" ]] && set_conf AGENT_HOST "$HOST"

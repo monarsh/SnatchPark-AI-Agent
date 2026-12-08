@@ -37,7 +37,8 @@ def _read_env_file(path: str) -> dict:
 class Config:
     minimax_api_key: str = ""
     minimax_base_url: str = "https://api.minimax.io/v1"
-    minimax_model: str = "MiniMax-M2"
+    minimax_model: str = "MiniMax-M3"
+    minimax_fallback_models: str = "MiniMax-M4,MiniMax-M3,MiniMax-M2.7,MiniMax-M2.5"
     temperature: float = 1.0
     llm_timeout: int = 120
     host: str = "0.0.0.0"
@@ -72,6 +73,7 @@ def load_config(path: str | None = None) -> Config:
         minimax_api_key=get("MINIMAX_API_KEY", d.minimax_api_key),
         minimax_base_url=get("MINIMAX_BASE_URL", d.minimax_base_url),
         minimax_model=get("MINIMAX_MODEL", d.minimax_model),
+        minimax_fallback_models=get("MINIMAX_FALLBACK_MODELS", d.minimax_fallback_models),
         temperature=get("MINIMAX_TEMPERATURE", d.temperature),
         llm_timeout=get("LLM_TIMEOUT", d.llm_timeout),
         host=get("AGENT_HOST", d.host),

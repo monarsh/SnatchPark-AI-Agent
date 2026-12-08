@@ -4,10 +4,11 @@ Read this file first in a new session.
 
 ## Current state
 
-- Version: **0.1.1** (see `VERSION` and `snatchpark/__init__.py`).
-- Branch: `main`. CI creates tag `v0.1.1` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
-- Status: works. 12 unit tests pass. Install, run and uninstall were tested.
-- Not tested yet: a real MiniMax API call (no key in the build session).
+- Version: **0.2.0** (see `VERSION` and `snatchpark/__init__.py`).
+- Branch: `main`. CI creates tag `v0.2.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
+- Status: works. 14 unit tests pass. Install, run and uninstall were tested.
+- The user tested a real MiniMax call: `MiniMax-M2` returned 404 (model removed). v0.2.0 uses `MiniMax-M3` with fallback. Not yet confirmed by the user.
+- Not tested in the build session: a real MiniMax API call (no key).
 
 ## Working rules from the user
 
@@ -43,8 +44,9 @@ Read this file first in a new session.
 ## Design decisions
 
 - Standard library only. Reason: simple install on a headless Debian server, no pip and no venv.
-- Cloud MiniMax API by default. Reason: MiniMax-M2 is too large for CPU-only inference. `MINIMAX_BASE_URL` can point to a local llama.cpp server.
+- Cloud MiniMax API by default. Reason: MiniMax models are too large for CPU-only inference. `MINIMAX_BASE_URL` can point to a local llama.cpp server.
 - One SQLite connection with a lock, WAL mode. Enough for a small team.
+- Model fallback (`MINIMAX_FALLBACK_MODELS`): MiniMax removes old models. On a "model not available" error the client tries the next model.
 - Memory search is keyword overlap, not embeddings. Simple and has no dependencies.
 
 ## Ideas for next versions

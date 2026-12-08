@@ -117,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
                 html = (WEB_DIR / "index.html").read_bytes()
                 return self._send(200, html, "text/html; charset=utf-8")
             if method == "GET" and path == "/health":
-                return self._json(200, {"status": "ok", "version": __version__, "model": self.app.cfg.minimax_model})
+                return self._json(200, {"status": "ok", "version": __version__, "model": self.app.agent.llm.active_model})
             if path.startswith("/api/") or path.startswith("/v1/"):
                 self._check_auth()
                 return self._route_api(method, path, query)

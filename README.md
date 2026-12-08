@@ -15,7 +15,7 @@ cd SnatchPark-AI-Agent
 sudo ./install.sh --minimax-key YOUR_MINIMAX_KEY
 ```
 
-Options: `--port 8088`, `--host 0.0.0.0`, `--model MiniMax-M2`, `--no-start`.
+Options: `--port 8088`, `--host 0.0.0.0`, `--model MiniMax-M3`, `--no-start`.
 
 The installer prints the web chat URL and the `AGENT_API_KEY`. Keep the key. The web chat asks for it once.
 
@@ -92,9 +92,9 @@ print(r.choices[0].message.content)
 
 ## Model
 
-The default is the MiniMax cloud API (`https://api.minimax.io/v1`, model `MiniMax-M2`). For mainland China, set `MINIMAX_BASE_URL=https://api.minimaxi.com/v1`.
+The default is the MiniMax cloud API (`https://api.minimax.io/v1`, model `MiniMax-M3`). If MiniMax removes a model, the agent tries the models in `MINIMAX_FALLBACK_MODELS` in order and logs the model it uses. For mainland China, set `MINIMAX_BASE_URL=https://api.minimaxi.com/v1`.
 
-To run a model locally on the Intel CPU, start an OpenAI-compatible server (for example `llama-server` from llama.cpp) and set `MINIMAX_BASE_URL=http://127.0.0.1:8080/v1`. The full MiniMax-M2 model needs more than 128 GB RAM at 4-bit, so the cloud API is the recommended option.
+To run a model locally on the Intel CPU, start an OpenAI-compatible server (for example `llama-server` from llama.cpp) and set `MINIMAX_BASE_URL=http://127.0.0.1:8080/v1`. A full MiniMax model needs more than 128 GB RAM at 4-bit, so the cloud API is the recommended option.
 
 ## Development
 

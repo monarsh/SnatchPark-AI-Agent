@@ -39,6 +39,15 @@ class FakeMiniMax(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeMiniMax.requests.append(body)
+        if body["model"] == "MiniMax-Gone":
+            out = json.dumps({"type": "error", "error": {"type": "not_found_error",
+                              "message": 'The model "MiniMax-Gone" is no longer available. (2069)'}}).encode()
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         msgs = body["messages"]
         last = msgs[-1]
         if last["role"] == "tool":
@@ -151,6 +160,25 @@ class TestAgent(Base):
         agent.chat("hello again", session_id=r1["session_id"], channel="api")
         msgs = store.get_messages(r1["session_id"])
         self.assertEqual([m["channel"] for m in msgs], ["web", "web", "api", "api"])
+
+
+class TestModelFallback(Base):
+    def test_falls_back_when_model_is_gone(self):
+        self.cfg.minimax_model = "MiniMax-Gone"
+        self.cfg.minimax_fallback_models = "MiniMax-Gone,MiniMax-M3"
+        llm = MiniMaxClient(self.cfg)
+        agent = Agent(self.cfg, MemoryStore(self.cfg.db_path), llm)
+        self.assertTrue(agent.chat("hello")["reply"].startswith("MEMS:"))
+        self.assertEqual(llm.active_model, "MiniMax-M3")
+        self.assertEqual(FakeMiniMax.requests[-1]["model"], "MiniMax-M3")
+
+    def test_error_when_no_model_is_available(self):
+        from snatchpark.llm import LLMError
+        self.cfg.minimax_model = "MiniMax-Gone"
+        self.cfg.minimax_fallback_models = ""
+        with self.assertRaises(LLMError) as ctx:
+            MiniMaxClient(self.cfg).chat([{"role": "user", "content": "hi"}])
+        self.assertIn("MINIMAX_MODEL", str(ctx.exception))
 
 
 class TestServer(Base):
