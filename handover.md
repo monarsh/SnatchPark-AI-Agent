@@ -4,10 +4,11 @@ Read this file first in a new session.
 
 ## Current state
 
-- Version: **0.2.1** (see `VERSION` and `snatchpark/__init__.py`).
-- Branch: `main`. CI creates tag `v0.2.1` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
-- Status: works. 14 unit tests pass. Install, run and uninstall were tested.
+- Version: **0.3.0** (see `VERSION` and `snatchpark/__init__.py`).
+- Branch: `main`. CI creates tag `v0.3.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
+- Status: works. 16 unit tests pass. Install, run and uninstall were tested.
 - The user tested a real MiniMax call: `MiniMax-M2` returned 404 (model removed). v0.2.0 uses `MiniMax-M3` with fallback. **Confirmed by the user: chat works on the real server with `MiniMax-M3`.**
+- Then the MiniMax account returned HTTP 402 (no credit). The user wants a free model. v0.3.0 adds OpenRouter free MiniMax models (`--openrouter-key`). Not yet confirmed by the user.
 - Not tested in the build session: a real MiniMax API call (no key).
 
 ## Working rules from the user
@@ -46,7 +47,9 @@ Read this file first in a new session.
 - Standard library only. Reason: simple install on a headless Debian server, no pip and no venv.
 - Cloud MiniMax API by default. Reason: MiniMax models are too large for CPU-only inference. `MINIMAX_BASE_URL` can point to a local llama.cpp server.
 - One SQLite connection with a lock, WAL mode. Enough for a small team.
-- Model fallback (`MINIMAX_FALLBACK_MODELS`): MiniMax removes old models. On a "model not available" error the client tries the next model.
+- Providers: config names stay `MINIMAX_*` for all providers (MiniMax, OpenRouter, local). `install.sh --openrouter-key` or `--minimax-key` sets URL, key, model and fallbacks.
+- Model fallback (`MINIMAX_FALLBACK_MODELS`): on 404 (model gone) or 429 (rate limit) the client tries the next model. Free OpenRouter models change often.
+- If a model does not support tools, the client retries the same call without tools.
 - Memory search is keyword overlap, not embeddings. Simple and has no dependencies.
 
 ## Ideas for next versions

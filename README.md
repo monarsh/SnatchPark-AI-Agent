@@ -12,8 +12,15 @@ An AI agent that uses the MiniMax model. It runs on a headless Debian server wit
 ```bash
 git clone https://github.com/monarsh/SnatchPark-AI-Agent.git
 cd SnatchPark-AI-Agent
-sudo ./install.sh --minimax-key YOUR_MINIMAX_KEY
+sudo ./install.sh --openrouter-key YOUR_OPENROUTER_KEY   # free MiniMax models
+# or
+sudo ./install.sh --minimax-key YOUR_MINIMAX_KEY         # paid MiniMax API
 ```
+
+- Free key: https://openrouter.ai/keys (no payment needed). Default model `minimax/minimax-m3:free`.
+- Paid key: https://platform.minimax.io. Default model `MiniMax-M3`.
+
+To change the provider later, run the installer again with the other option. Memory and the agent API key do not change.
 
 Options: `--port 8088`, `--host 0.0.0.0`, `--model MiniMax-M3`, `--no-start`.
 
@@ -92,9 +99,17 @@ print(r.choices[0].message.content)
 
 ## Model
 
-The default is the MiniMax cloud API (`https://api.minimax.io/v1`, model `MiniMax-M3`). If MiniMax removes a model, the agent tries the models in `MINIMAX_FALLBACK_MODELS` in order and logs the model it uses. For mainland China, set `MINIMAX_BASE_URL=https://api.minimaxi.com/v1`.
+| Provider | Cost | `MINIMAX_BASE_URL` | `MINIMAX_MODEL` |
+|---|---|---|---|
+| OpenRouter | Free (`:free` models, rate limited) | `https://openrouter.ai/api/v1` | `minimax/minimax-m3:free` |
+| MiniMax | Paid | `https://api.minimax.io/v1` | `MiniMax-M3` |
+| Local server | Free, needs much RAM | `http://127.0.0.1:8080/v1` | your model |
 
-To run a model locally on the Intel CPU, start an OpenAI-compatible server (for example `llama-server` from llama.cpp) and set `MINIMAX_BASE_URL=http://127.0.0.1:8080/v1`. A full MiniMax model needs more than 128 GB RAM at 4-bit, so the cloud API is the recommended option.
+- If a model is gone (404) or rate limited (429), the agent tries the models in `MINIMAX_FALLBACK_MODELS` in order.
+- If a model does not support tools, the agent answers without the memory tools for that call. Memories in the prompt still work.
+- OpenRouter free models have daily request limits. The provider can log free requests: do not send secrets.
+- OpenRouter can stop a free model at any time. Then update `MINIMAX_MODEL` with a model from https://openrouter.ai/models?q=minimax.
+- A full MiniMax model needs more than 128 GB RAM at 4-bit, so a local server on the Intel CPU is not practical for it.
 
 ## Development
 

@@ -22,12 +22,24 @@ class LLMError(Exception):
         self.status = status
 
 
-def _model_gone(exc: LLMError) -> bool:
-    """True when MiniMax says the model does not exist or is no longer available."""
+def _try_next_model(exc: LLMError) -> bool:
+    """True when another model can help: the model is gone (404), or it is rate limited (429).
+
+    OpenRouter free models have a rate limit for each model, so the next free model can still work.
+    """
+    if exc.status in (404, 429):
+        return True
     text = str(exc).lower()
-    return exc.status in (400, 404) and "model" in text and (
+    return exc.status == 400 and "model" in text and (
         "no longer available" in text or "not found" in text or "not exist" in text
         or "not support" in text or "invalid" in text or "unknown" in text
+    )
+
+
+def _tools_unsupported(exc: LLMError) -> bool:
+    text = str(exc).lower()
+    return exc.status in (400, 404) and ("tool" in text or "function" in text) and (
+        "support" in text or "endpoint" in text
     )
 
 
@@ -59,9 +71,15 @@ class MiniMaxClient:
         last: LLMError | None = None
         for model in self.candidate_models():
             try:
-                msg = self._chat_model(model, messages, tools)
+                try:
+                    msg = self._chat_model(model, messages, tools)
+                except LLMError as exc:
+                    if not (tools and _tools_unsupported(exc)):
+                        raise
+                    log.warning("Model %s does not support tools. Memory tools are off for this call.", model)
+                    msg = self._chat_model(model, messages, None)
             except LLMError as exc:
-                if not _model_gone(exc):
+                if not _try_next_model(exc):
                     raise
                 log.warning("Model %s is not available, trying the next model: %s", model, exc)
                 last = exc
@@ -71,8 +89,9 @@ class MiniMaxClient:
                             model, model)
                 self.active_model = model
             return msg
-        raise LLMError(f"No configured MiniMax model is available. Last error: {last}. "
-                       "Set MINIMAX_MODEL in /etc/snatchpark/snatchpark.env.", 404)
+        raise LLMError(f"No configured model is available. Last error: {last}. "
+                       "Check MINIMAX_MODEL and MINIMAX_FALLBACK_MODELS in /etc/snatchpark/snatchpark.env.",
+                       last.status if last else 404)
 
     def _chat_model(self, model: str, messages: list, tools: list | None) -> dict:
         body = {
@@ -99,6 +118,8 @@ class MiniMaxClient:
         headers = {"Content-Type": "application/json"}
         if self.cfg.minimax_api_key:
             headers["Authorization"] = "Bearer " + self.cfg.minimax_api_key
+        if "openrouter.ai" in url:
+            headers["X-Title"] = "SnatchPark AI Agent"
 
         last_error, last_status = "", 0
         for attempt in range(3):
@@ -119,4 +140,7 @@ class MiniMaxClient:
             log.warning("MiniMax request failed (attempt %d): %s", attempt + 1, last_error)
             if attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
-        raise LLMError(f"MiniMax request failed: {last_error}", last_status)
+        if last_status == 402:
+            last_error += (" -- The account has no credit. Add credit, or use free MiniMax models: "
+                           "sudo ./install.sh --openrouter-key KEY (free key at https://openrouter.ai/keys).")
+        raise LLMError(f"Model request failed: {last_error}", last_status)

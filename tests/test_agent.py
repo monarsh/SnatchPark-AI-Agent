@@ -39,6 +39,16 @@ class FakeMiniMax(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeMiniMax.requests.append(body)
+        if body["model"] == "Busy" or (body["model"] == "NoTools" and body.get("tools")):
+            code = 429 if body["model"] == "Busy" else 404
+            out = json.dumps({"error": {"message": "Rate limited" if code == 429
+                                        else "No endpoints found that support tool use."}}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         if body["model"] == "MiniMax-Gone":
             out = json.dumps({"type": "error", "error": {"type": "not_found_error",
                               "message": 'The model "MiniMax-Gone" is no longer available. (2069)'}}).encode()
@@ -171,6 +181,20 @@ class TestModelFallback(Base):
         self.assertTrue(agent.chat("hello")["reply"].startswith("MEMS:"))
         self.assertEqual(llm.active_model, "MiniMax-M3")
         self.assertEqual(FakeMiniMax.requests[-1]["model"], "MiniMax-M3")
+
+    def test_falls_back_when_rate_limited(self):
+        self.cfg.minimax_model = "Busy"
+        self.cfg.minimax_fallback_models = "minimax/minimax-m3:free"
+        llm = MiniMaxClient(self.cfg)
+        llm.chat([{"role": "user", "content": "hi"}])
+        self.assertEqual(llm.active_model, "minimax/minimax-m3:free")
+
+    def test_retries_without_tools(self):
+        self.cfg.minimax_model = "NoTools"
+        self.cfg.minimax_fallback_models = ""
+        agent = Agent(self.cfg, MemoryStore(self.cfg.db_path), MiniMaxClient(self.cfg))
+        self.assertTrue(agent.chat("hello")["reply"].startswith("MEMS:"))
+        self.assertNotIn("tools", FakeMiniMax.requests[-1])
 
     def test_error_when_no_model_is_available(self):
         from snatchpark.llm import LLMError

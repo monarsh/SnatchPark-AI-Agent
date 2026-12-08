@@ -2,6 +2,15 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.3.0 — 2026-12-08
+
+### Added
+- Free MiniMax models through OpenRouter: `sudo ./install.sh --openrouter-key KEY`. Default model `minimax/minimax-m3:free`, fallbacks `minimax/minimax-m3.1-flash:free`, `minimax/minimax-m2.7:free`, `minimax/minimax-m2.5:free`.
+- `install.sh --minimax-key` also sets the MiniMax URL and models, so the provider can change in both directions.
+- Fallback to the next model on HTTP 404 (model gone) and HTTP 429 (rate limit).
+- If a model does not support tool calls, the agent sends the call again without tools.
+- HTTP 402 (no credit) error now tells the user how to switch to the free models.
+
 ## v0.2.1 — 2026-12-08
 
 ### Changed

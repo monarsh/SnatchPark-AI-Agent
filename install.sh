@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SnatchPark AI Agent installer for headless Debian (Intel/AMD x86_64).
-# Usage: sudo ./install.sh [--minimax-key KEY] [--port PORT] [--host HOST] [--model MODEL] [--no-start]
+# Usage: sudo ./install.sh [--openrouter-key KEY | --minimax-key KEY] [--port PORT] [--host HOST] [--model MODEL] [--no-start]
+#   --openrouter-key : free MiniMax models through OpenRouter (https://openrouter.ai/keys)
+#   --minimax-key    : paid MiniMax API (https://platform.minimax.io)
 set -euo pipefail
 
 APP_NAME="snatchpark"
@@ -13,6 +15,7 @@ UNIT_FILE="/etc/systemd/system/snatchpark.service"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 MINIMAX_KEY="${MINIMAX_API_KEY:-}"
+OPENROUTER_KEY="${OPENROUTER_API_KEY:-}"
 PORT=""
 HOST=""
 MODEL=""
@@ -24,16 +27,18 @@ fail() { echo "[install] ERROR: $*" >&2; exit 1; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --minimax-key) MINIMAX_KEY="${2:-}"; shift 2 ;;
+    --openrouter-key) OPENROUTER_KEY="${2:-}"; shift 2 ;;
     --port) PORT="${2:-}"; shift 2 ;;
     --host) HOST="${2:-}"; shift 2 ;;
     --model) MODEL="${2:-}"; shift 2 ;;
     --no-start) START=0; shift ;;
-    -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
 done
 
 [[ $EUID -eq 0 ]] || fail "run as root (use sudo)."
+[[ -n "$MINIMAX_KEY" && -n "$OPENROUTER_KEY" ]] && fail "use --minimax-key or --openrouter-key, not both."
 [[ -f "${SRC_DIR}/snatchpark/__init__.py" ]] || fail "run this script from the repository folder."
 
 if [[ -r /etc/os-release ]]; then
@@ -105,7 +110,20 @@ if grep -qE '^MINIMAX_MODEL=MiniMax-M2[[:space:]]*$' "$CONF_FILE"; then
   info "Changing MINIMAX_MODEL from MiniMax-M2 (removed by MiniMax) to MiniMax-M3 ..."
   set_conf MINIMAX_MODEL MiniMax-M3
 fi
-[[ -n "$MINIMAX_KEY" ]] && set_conf MINIMAX_API_KEY "$MINIMAX_KEY"
+if [[ -n "$MINIMAX_KEY" ]]; then
+  info "Provider: MiniMax API (paid)."
+  set_conf MINIMAX_API_KEY "$MINIMAX_KEY"
+  set_conf MINIMAX_BASE_URL "https://api.minimax.io/v1"
+  set_conf MINIMAX_MODEL "MiniMax-M3"
+  set_conf MINIMAX_FALLBACK_MODELS "MiniMax-M4,MiniMax-M3,MiniMax-M2.7,MiniMax-M2.5"
+fi
+if [[ -n "$OPENROUTER_KEY" ]]; then
+  info "Provider: OpenRouter, free MiniMax models."
+  set_conf MINIMAX_API_KEY "$OPENROUTER_KEY"
+  set_conf MINIMAX_BASE_URL "https://openrouter.ai/api/v1"
+  set_conf MINIMAX_MODEL "minimax/minimax-m3:free"
+  set_conf MINIMAX_FALLBACK_MODELS "minimax/minimax-m3.1-flash:free,minimax/minimax-m2.7:free,minimax/minimax-m2.5:free"
+fi
 [[ -n "$PORT" ]] && set_conf AGENT_PORT "$PORT"
 [[ -n "$HOST" ]] && set_conf AGENT_HOST "$HOST"
 [[ -n "$MODEL" ]] && set_conf MINIMAX_MODEL "$MODEL"
@@ -178,5 +196,5 @@ info "API key  : ${CONF_KEY}"
 info "Config   : ${CONF_FILE}"
 info "Memory   : ${DATA_DIR}/memory.db"
 if [[ -z "$CONF_MM" ]]; then
-  info "NEXT STEP: set MINIMAX_API_KEY in ${CONF_FILE}, then restart the agent (systemctl restart snatchpark)."
+  info "NEXT STEP: run the installer again with --openrouter-key KEY (free) or --minimax-key KEY (paid)."
 fi
