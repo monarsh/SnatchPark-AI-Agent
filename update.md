@@ -2,6 +2,11 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.2.1 — 2026-12-08
+
+### Changed
+- Documentation only. The user confirmed that chat works on the real MiniMax API with `MiniMax-M3`. No code change.
+
 ## v0.2.0 — 2026-12-08
 
 ### Fixed

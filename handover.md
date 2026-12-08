@@ -4,10 +4,10 @@ Read this file first in a new session.
 
 ## Current state
 
-- Version: **0.2.0** (see `VERSION` and `snatchpark/__init__.py`).
-- Branch: `main`. CI creates tag `v0.2.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
+- Version: **0.2.1** (see `VERSION` and `snatchpark/__init__.py`).
+- Branch: `main`. CI creates tag `v0.2.1` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
 - Status: works. 14 unit tests pass. Install, run and uninstall were tested.
-- The user tested a real MiniMax call: `MiniMax-M2` returned 404 (model removed). v0.2.0 uses `MiniMax-M3` with fallback. Not yet confirmed by the user.
+- The user tested a real MiniMax call: `MiniMax-M2` returned 404 (model removed). v0.2.0 uses `MiniMax-M3` with fallback. **Confirmed by the user: chat works on the real server with `MiniMax-M3`.**
 - Not tested in the build session: a real MiniMax API call (no key).
 
 ## Working rules from the user
