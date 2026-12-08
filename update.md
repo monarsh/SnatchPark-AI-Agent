@@ -1,0 +1,21 @@
+# Release notes
+
+The project uses semantic versioning: MAJOR.MINOR.PATCH.
+
+## v0.1.0 — 2026-12-08
+
+First release.
+
+### Added
+- Agent that uses the MiniMax model through the OpenAI-compatible API (`MiniMax-M2` by default).
+- Removes the `<think>` reasoning block from answers.
+- Agent tools: `save_memory`, `search_memory`, `delete_memory`, `get_current_time`.
+- Shared SQLite memory (`/var/lib/snatchpark/memory.db`). Web chat and API chat share sessions and long-term memory.
+- Web chat UI at `/`: session list, shared memory panel, API key prompt.
+- REST API: `/api/chat`, `/api/sessions`, `/api/memory`, `/health`.
+- OpenAI-compatible API: `/v1/chat/completions` (with `stream`) and `/v1/models`.
+- API key auth (`Authorization: Bearer` or `X-API-Key`).
+- `install.sh`: system user, files, config with a random API key, systemd service with hardening.
+- `uninstall.sh`: removes program and service; `--purge` also removes config, memory and user.
+- CLI: `snatchpark serve | version | memory | config`.
+- Tests with a fake MiniMax server, and CI on GitHub-hosted runners (Debian 11, 12, 13).

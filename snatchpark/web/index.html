@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SnatchPark AI Agent</title>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --line:#e2e5ea; --text:#1d2330; --muted:#6b7385; --accent:#2f6fec; --user:#e8f0fe; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --panel:#1c2027; --line:#2c323c; --text:#e6e9ef; --muted:#9aa3b2; --accent:#6d9cff; --user:#23304a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); height:100vh; display:flex; }
+  aside { width:280px; border-right:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; }
+  aside h1 { font-size:16px; margin:0; padding:14px 16px; border-bottom:1px solid var(--line); }
+  aside h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:14px 16px 6px; }
+  .list { overflow-y:auto; flex:1; }
+  .item { padding:8px 16px; cursor:pointer; border-left:3px solid transparent; font-size:14px; }
+  .item:hover { background:var(--bg); }
+  .item.active { border-left-color:var(--accent); background:var(--bg); }
+  .item small { display:block; color:var(--muted); font-size:12px; }
+  .mem { padding:6px 16px; font-size:13px; display:flex; gap:6px; align-items:flex-start; }
+  .mem span { flex:1; }
+  .mem button { background:none; border:none; color:var(--muted); cursor:pointer; padding:0 2px; }
+  #memList { max-height:35vh; overflow-y:auto; border-top:1px solid var(--line); }
+  main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  header { padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:10px; align-items:center; }
+  header .sid { color:var(--muted); font-size:13px; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #log { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:12px; }
+  .msg { max-width:780px; padding:10px 14px; border-radius:10px; white-space:pre-wrap; word-wrap:break-word; background:var(--panel); border:1px solid var(--line); }
+  .msg.user { align-self:flex-end; background:var(--user); }
+  .msg .meta { color:var(--muted); font-size:12px; margin-top:4px; }
+  .msg.error { border-color:#d33; color:#d33; }
+  form { display:flex; gap:10px; padding:14px 20px; border-top:1px solid var(--line); background:var(--panel); }
+  textarea { flex:1; resize:none; height:56px; padding:10px; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:8px; }
+  button.primary { background:var(--accent); color:#fff; border:none; border-radius:8px; padding:0 18px; font:inherit; cursor:pointer; }
+  button.ghost { background:none; border:1px solid var(--line); color:var(--text); border-radius:6px; padding:4px 10px; cursor:pointer; font-size:13px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .empty { color:var(--muted); text-align:center; margin-top:20vh; }
+  @media (max-width:700px) { aside { display:none; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>SnatchPark AI Agent</h1>
+  <div style="padding:10px 16px"><button class="ghost" id="newBtn">+ New chat</button></div>
+  <h2>Sessions (web + API)</h2>
+  <div class="list" id="sessionList"></div>
+  <h2>Shared memory</h2>
+  <div id="memList"></div>
+</aside>
+<main>
+  <header>
+    <div class="sid" id="sid">New session</div>
+    <button class="ghost" id="keyBtn">API key</button>
+  </header>
+  <div id="log"><div class="empty">Send a message to start. Memory is shared with every web and API session.</div></div>
+  <form id="form">
+    <textarea id="input" placeholder="Type a message. Enter sends, Shift+Enter adds a new line." autofocus></textarea>
+    <button class="primary" id="sendBtn" type="submit">Send</button>
+  </form>
+</main>
+<script>
+"use strict";
+let sessionId = null;
+const $ = (id) => document.getElementById(id);
+const fmtTime = (t) => new Date(t * 1000).toLocaleString();
+
+function apiKey() { return localStorage.getItem("snatchpark_key") || ""; }
+function askKey() {
+  const k = prompt("Enter the agent API key (AGENT_API_KEY from /etc/snatchpark/snatchpark.env):", apiKey());
+  if (k !== null) { localStorage.setItem("snatchpark_key", k.trim()); refresh(); }
+}
+
+async function api(method, path, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey()) headers["Authorization"] = "Bearer " + apiKey();
+  const res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) { askKey(); throw new Error("API key required"); }
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+function addMsg(role, text, meta) {
+  const log = $("log");
+  const empty = log.querySelector(".empty");
+  if (empty) empty.remove();
+  const div = document.createElement("div");
+  div.className = "msg " + role;
+  div.textContent = text;
+  if (meta) { const m = document.createElement("div"); m.className = "meta"; m.textContent = meta; div.appendChild(m); }
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+async function loadSessions() {
+  const { sessions } = await api("GET", "/api/sessions");
+  const list = $("sessionList");
+  list.replaceChildren();
+  for (const s of sessions) {
+    const div = document.createElement("div");
+    div.className = "item" + (s.id === sessionId ? " active" : "");
+    div.textContent = s.title || s.id;
+    const small = document.createElement("small");
+    small.textContent = s.channel + " · " + s.message_count + " msgs · " + fmtTime(s.updated_at);
+    div.appendChild(small);
+    div.onclick = () => openSession(s.id);
+    list.appendChild(div);
+  }
+}
+
+async function loadMemory() {
+  const { memories } = await api("GET", "/api/memory");
+  const list = $("memList");
+  list.replaceChildren();
+  for (const m of memories) {
+    const row = document.createElement("div");
+    row.className = "mem";
+    const span = document.createElement("span");
+    span.textContent = "#" + m.id + " " + m.content;
+    const del = document.createElement("button");
+    del.textContent = "✕"; del.title = "Forget";
+    del.onclick = async () => { await api("DELETE", "/api/memory/" + m.id); loadMemory(); };
+    row.append(span, del);
+    list.appendChild(row);
+  }
+  if (!memories.length) { const e = document.createElement("div"); e.className = "mem"; e.textContent = "No memories yet."; list.appendChild(e); }
+}
+
+async function openSession(id) {
+  sessionId = id;
+  $("sid").textContent = "Session " + id;
+  const { messages } = await api("GET", "/api/sessions/" + encodeURIComponent(id));
+  $("log").replaceChildren();
+  for (const m of messages) addMsg(m.role, m.content, m.channel + " · " + fmtTime(m.created_at));
+  loadSessions();
+}
+
+function newChat() {
+  sessionId = null;
+  $("sid").textContent = "New session";
+  $("log").innerHTML = '<div class="empty">Send a message to start. Memory is shared with every web and API session.</div>';
+  loadSessions().catch(() => {});
+}
+
+async function send(e) {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if (!text) return;
+  $("input").value = "";
+  $("sendBtn").disabled = true;
+  addMsg("user", text);
+  const pending = addMsg("assistant", "Thinking…");
+  try {
+    const r = await api("POST", "/api/chat", { message: text, session_id: sessionId, channel: "web" });
+    sessionId = r.session_id;
+    $("sid").textContent = "Session " + sessionId;
+    pending.textContent = r.reply;
+    if (r.tools_used && r.tools_used.length) {
+      const m = document.createElement("div"); m.className = "meta";
+      m.textContent = "tools: " + r.tools_used.map(t => t.name).join(", ");
+      pending.appendChild(m);
+    }
+    loadSessions(); loadMemory();
+  } catch (err) {
+    pending.className = "msg error";
+    pending.textContent = "Error: " + err.message;
+  } finally {
+    $("sendBtn").disabled = false;
+    $("input").focus();
+  }
+}
+
+function refresh() { loadSessions().catch(() => {}); loadMemory().catch(() => {}); }
+
+$("form").addEventListener("submit", send);
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } });
+$("newBtn").onclick = newChat;
+$("keyBtn").onclick = askKey;
+refresh();
+</script>
+</body>
+</html>

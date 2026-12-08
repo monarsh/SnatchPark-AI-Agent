@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Tests (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:bullseye", "debian:bookworm", "debian:trixie"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install Python
+        run: apt-get update -qq && apt-get install -y -qq python3 ca-certificates
+      - uses: actions/checkout@v4
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+  install:
+    name: Install / uninstall (debian:bookworm)
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: ./install.sh --port 18088 --no-start
+      - name: Start and check the server
+        run: |
+          runuser -u snatchpark -- env SNATCHPARK_CONFIG=/etc/snatchpark/snatchpark.env snatchpark serve &
+          python3 - <<'PY'
+          import json, time, urllib.request
+          key = [l.split("=", 1)[1].strip() for l in open("/etc/snatchpark/snatchpark.env") if l.startswith("AGENT_API_KEY=")][0]
+          for _ in range(30):
+              try:
+                  health = json.load(urllib.request.urlopen("http://127.0.0.1:18088/health"))
+                  break
+              except OSError:
+                  time.sleep(0.5)
+          else:
+              raise SystemExit("server did not start")
+          print("health:", health)
+          assert health["version"] == open("VERSION").read().strip()
+          req = urllib.request.Request("http://127.0.0.1:18088/api/sessions", headers={"Authorization": "Bearer " + key})
+          print("sessions:", json.load(urllib.request.urlopen(req)))
+          page = urllib.request.urlopen("http://127.0.0.1:18088/").read().decode()
+          assert "SnatchPark AI Agent" in page
+          PY
+      - name: Uninstall (keep data)
+        run: |
+          ./uninstall.sh --yes
+          test ! -e /opt/snatchpark
+          test ! -e /usr/local/bin/snatchpark
+          test -f /etc/snatchpark/snatchpark.env
+      - name: Uninstall (purge)
+        run: |
+          ./uninstall.sh --purge --yes
+          test ! -e /etc/snatchpark
+          test ! -e /var/lib/snatchpark
+          ! id snatchpark
+
+  release:
+    name: GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, install]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build package and release notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          test "$VERSION" = "$(cat VERSION)"
+          mkdir -p dist
+          tar --exclude=.git --exclude=dist --exclude=tests --exclude=.github \
+              --transform "s,^\.,snatchpark-${VERSION}," -czf "dist/snatchpark-${VERSION}.tar.gz" .
+          awk -v v="## v${VERSION}" '$0 ~ "^## v" { p = ($0 ~ "^"v) } p' update.md > dist/notes.md
+          cat dist/notes.md
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/snatchpark-${GITHUB_REF_NAME#v}.tar.gz" \
+            --title "SnatchPark AI Agent $GITHUB_REF_NAME" --notes-file dist/notes.md
