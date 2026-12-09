@@ -4,9 +4,9 @@ Read this file first in a new session.
 
 ## Current state
 
-- Version: **0.6.0** (see `VERSION` and `snatchpark/__init__.py`).
-- Branch: `main`. CI creates tag `v0.6.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
-- Status: works. 23 unit tests pass. Install, run and uninstall were tested.
+- Version: **0.7.0** (see `VERSION` and `snatchpark/__init__.py`).
+- Branch: `main`. CI creates tag `v0.7.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
+- Status: works. 25 unit tests pass. Install, run and uninstall were tested.
 - The user tested a real MiniMax call: `MiniMax-M2` returned 404 (model removed). v0.2.0 uses `MiniMax-M3` with fallback. **Confirmed by the user: chat works on the real server with `MiniMax-M3`.**
 - Then the MiniMax account returned HTTP 402 (no credit). The user wants a free model. v0.3.0 added OpenRouter free MiniMax models, but OpenRouter ended them (404 "unavailable for free").
 - v0.4.0: default `nvidia/nemotron-3-ultra-550b-a55b:free`. The user asked for a free agentic model and said: not Gemma, not Qwen. Not confirmed by the user.
@@ -14,6 +14,8 @@ Read this file first in a new session.
 - v0.5.0: `install.sh --local` (Ollama + `granite4.1:3b`). Tested in the build session (4 cores): memory save in web chat 12 s, recall in API chat 7 s, both with tool calls.
 - v0.6.0: the user asked for a delete-session button and to see what the AI is thinking. Done: delete buttons, live "Thinking and steps" panel (`/api/chat/stream`). Default local model `granite4.2:3b` (has thinking). Browser-tested with Playwright.
 - The user wants to free disk space and keep only the local IBM Granite 4 3B model. `install.sh --prune` deletes other Ollama models and the CUDA/ROCm libraries. The cloud options (MiniMax, OpenRouter) stay in the code: they use no disk. Not yet confirmed by the user.
+- Model tests (4 cores, 5 agent tasks): qwen3.5:4b 5/5 156 s; nemotron-3-nano:4b 4-5/5 ~185 s; granite4.2:3b 5/5 192-250 s; ministral-3:3b 5/5 no thinking; phi4-mini 2/5 (bad tool calls); lfm2.5:8b too big. The user did not choose a model yet (default stays granite4.2:3b).
+- v0.7.0: the user wants a simpler live-thinking API for other systems: `/api/chat/live` (NDJSON, 4 keys) and live OpenAI stream (`delta.reasoning_content`). Tested with granite4.2:3b and the `openai` Python package.
 - Not tested in the build session: a real MiniMax API call (no key).
 
 ## Working rules from the user
@@ -41,7 +43,7 @@ Read this file first in a new session.
 | `snatchpark/llm.py` | MiniMax client (urllib, retries on 429/5xx), `strip_thinking()` |
 | `snatchpark/memory.py` | SQLite: `sessions`, `messages`, `memories`. Keyword search for memories |
 | `snatchpark/agent.py` | Agent loop: memory in system prompt, tool calls, live events (`on_event`), saves user + final answer with thinking/steps in `meta` |
-| `snatchpark/server.py` | `ThreadingHTTPServer`: web page, REST API, OpenAI-compatible API, auth |
+| `snatchpark/server.py` | `ThreadingHTTPServer`: web page, REST API, `/api/chat/stream` (SSE, web UI), `/api/chat/live` (NDJSON, simple), OpenAI-compatible API (live stream), auth |
 | `snatchpark/web/index.html` | Web chat (vanilla JS, key in localStorage) |
 | `install.sh` / `uninstall.sh` | Debian install with systemd; `--local` installs Ollama; uninstall with `--purge` (removes Ollama only if SnatchPark installed it: marker `/etc/snatchpark/.ollama-installed-by-snatchpark`) |
 | `tests/test_agent.py` | Tests with a fake MiniMax server |
