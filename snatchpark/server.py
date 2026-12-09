@@ -235,8 +235,8 @@ def serve(cfg: Config) -> None:
              __version__, cfg.host, server.server_address[1], cfg.minimax_model)
     if not cfg.agent_api_key:
         log.warning("AGENT_API_KEY is empty: the API is open to anyone who can reach this port")
-    if not cfg.minimax_api_key:
-        log.warning("MINIMAX_API_KEY is empty: chat requests to the MiniMax cloud will fail")
+    if not cfg.minimax_api_key and not any(h in cfg.minimax_base_url for h in ("127.0.0.1", "localhost")):
+        log.warning("MINIMAX_API_KEY is empty: chat requests to the cloud model will fail")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

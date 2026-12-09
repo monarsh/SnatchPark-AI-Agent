@@ -2,6 +2,20 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.5.0 — 2026-12-09
+
+### Added
+- Free local model: `sudo ./install.sh --local`. Installs Ollama and `granite4.1:3b` (IBM Granite 4.1 3B, 2.1 GB, tool calls). For small servers such as an Intel N150 with 8 GB RAM.
+- `--local-model MODEL` to pick another Ollama model.
+- Ollama settings for small servers: local access only, one model in RAM, 8K context.
+- Local settings: temperature 0.2, timeout 600 s, history 10 messages. Cloud options set the cloud values again.
+- `uninstall.sh --purge` removes Ollama and its models if SnatchPark installed Ollama.
+- CI job: real install with Ollama on a GitHub-hosted runner, chat with tool calls, purge.
+
+### Fixed
+- The "MINIMAX_API_KEY is empty" warning no longer shows for a local model.
+- The installer changes the config only after the model download succeeds.
+
 ## v0.4.0 — 2026-12-08
 
 ### Fixed

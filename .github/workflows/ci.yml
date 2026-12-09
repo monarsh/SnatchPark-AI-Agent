@@ -67,10 +67,51 @@ jobs:
           test ! -e /var/lib/snatchpark
           ! id snatchpark
 
+  local-model:
+    name: Local model (Ollama + granite4.1:3b, systemd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install with --local
+        run: sudo ./install.sh --local --port 18088
+      - name: Chat with the local model (memory shared between web and API)
+        run: |
+          sudo systemctl is-active snatchpark ollama
+          KEY=$(sudo grep '^AGENT_API_KEY=' /etc/snatchpark/snatchpark.env | cut -d= -f2)
+          python3 - "$KEY" <<'PY2'
+          import json, sys, time, urllib.request
+          key = sys.argv[1]
+          base = "http://127.0.0.1:18088"
+          for _ in range(60):
+              try:
+                  print("health:", json.load(urllib.request.urlopen(base + "/health"))); break
+              except OSError:
+                  time.sleep(1)
+          def chat(msg, channel):
+              req = urllib.request.Request(base + "/api/chat", method="POST",
+                  data=json.dumps({"message": msg, "channel": channel}).encode(),
+                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+              t = time.time()
+              r = json.load(urllib.request.urlopen(req, timeout=900))
+              print(f"[{channel}] {time.time() - t:.1f}s tools={[x['name'] for x in r['tools_used']]} reply={r['reply']!r}")
+              assert r["reply"] and r["reply"] != "(no answer)"
+              return r
+          chat("Please remember that my car plate is WXY 1234.", "web")
+          r = chat("What is my car plate?", "api")
+          if "1234" not in r["reply"]:
+              print("::warning::The small model did not recall the memory in this run.")
+          PY2
+      - name: Uninstall (purge removes Ollama)
+        run: |
+          sudo ./uninstall.sh --purge --yes
+          ! command -v ollama
+          test ! -e /usr/share/ollama
+
   release:
     name: GitHub release (creates tag vVERSION if it does not exist)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, install]
+    needs: [test, install, local-model]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

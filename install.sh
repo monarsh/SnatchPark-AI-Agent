@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # SnatchPark AI Agent installer for headless Debian (Intel/AMD x86_64).
-# Usage: sudo ./install.sh [--openrouter-key KEY | --minimax-key KEY] [--port PORT] [--host HOST] [--model MODEL] [--no-start]
-#   --openrouter-key : free models through OpenRouter, default NVIDIA Nemotron 3 Ultra (https://openrouter.ai/keys)
+# Usage: sudo ./install.sh [--local [--local-model M] | --openrouter-key KEY | --minimax-key KEY]
+#                          [--port PORT] [--host HOST] [--model MODEL] [--no-start]
+#   --local          : free local model on this CPU with Ollama, default granite4.1:3b (about 2 GB, 8 GB RAM is enough)
+#   --local-model M  : Ollama model for --local (https://ollama.com/library)
+#   --openrouter-key : free cloud models through OpenRouter, default NVIDIA Nemotron 3 Ultra (https://openrouter.ai/keys)
 #   --minimax-key    : paid MiniMax API (https://platform.minimax.io)
 set -euo pipefail
 
@@ -20,6 +23,10 @@ PORT=""
 HOST=""
 MODEL=""
 START=1
+LOCAL=0
+LOCAL_MODEL="granite4.1:3b"
+OLLAMA_URL="http://127.0.0.1:11434"
+OLLAMA_MARKER="${CONF_DIR}/.ollama-installed-by-snatchpark"
 
 info() { echo "[install] $*"; }
 fail() { echo "[install] ERROR: $*" >&2; exit 1; }
@@ -32,13 +39,17 @@ while [[ $# -gt 0 ]]; do
     --host) HOST="${2:-}"; shift 2 ;;
     --model) MODEL="${2:-}"; shift 2 ;;
     --no-start) START=0; shift ;;
-    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
+    --local) LOCAL=1; shift ;;
+    --local-model) LOCAL=1; LOCAL_MODEL="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
 done
 
 [[ $EUID -eq 0 ]] || fail "run as root (use sudo)."
-[[ -n "$MINIMAX_KEY" && -n "$OPENROUTER_KEY" ]] && fail "use --minimax-key or --openrouter-key, not both."
+CHOICES=$(( LOCAL + (${#MINIMAX_KEY} > 0) + (${#OPENROUTER_KEY} > 0) ))
+[[ $CHOICES -le 1 ]] || fail "use only one of --local, --openrouter-key and --minimax-key."
+[[ -n "$LOCAL_MODEL" ]] || fail "--local-model needs a model name."
 [[ -f "${SRC_DIR}/snatchpark/__init__.py" ]] || fail "run this script from the repository folder."
 
 if [[ -r /etc/os-release ]]; then
@@ -116,8 +127,14 @@ if grep -qE '^MINIMAX_MODEL=MiniMax-M2[[:space:]]*$' "$CONF_FILE"; then
   info "Changing MINIMAX_MODEL from MiniMax-M2 (removed by MiniMax) to MiniMax-M3 ..."
   set_conf MINIMAX_MODEL MiniMax-M3
 fi
+cloud_defaults() {  # settings for cloud models (undo the local settings)
+  set_conf MINIMAX_TEMPERATURE 1.0
+  set_conf LLM_TIMEOUT 120
+  set_conf AGENT_MAX_HISTORY 20
+}
 if [[ -n "$MINIMAX_KEY" ]]; then
   info "Provider: MiniMax API (paid)."
+  cloud_defaults
   set_conf MINIMAX_API_KEY "$MINIMAX_KEY"
   set_conf MINIMAX_BASE_URL "https://api.minimax.io/v1"
   set_conf MINIMAX_MODEL "MiniMax-M3"
@@ -125,6 +142,8 @@ if [[ -n "$MINIMAX_KEY" ]]; then
 fi
 if [[ -n "$OPENROUTER_KEY" ]]; then
   info "Provider: OpenRouter, free models (default NVIDIA Nemotron 3 Ultra)."
+  cloud_defaults
+  set_conf AUTO_FREE_MODELS true
   set_conf MINIMAX_API_KEY "$OPENROUTER_KEY"
   set_conf MINIMAX_BASE_URL "https://openrouter.ai/api/v1"
   set_conf MINIMAX_MODEL "nvidia/nemotron-3-ultra-550b-a55b:free"
@@ -136,6 +155,62 @@ fi
 chown "root:$APP_NAME" "$CONF_DIR" "$CONF_FILE"
 chmod 750 "$CONF_DIR"
 chmod 640 "$CONF_FILE"
+
+# 5b. Local model: install Ollama and download the model.
+if [[ $LOCAL -eq 1 ]]; then
+  MEM_GB=$(awk '/MemTotal/ {printf "%d", $2/1024/1024}' /proc/meminfo)
+  [[ $MEM_GB -ge 6 ]] || info "WARNING: only ${MEM_GB} GB RAM. Use a smaller model, for example --local-model granite4:1b."
+  if ! command -v ollama >/dev/null 2>&1; then
+    info "Installing Ollama (https://ollama.com) ..."
+    if ! command -v curl >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
+      apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates zstd
+    fi
+    curl -fsSL https://ollama.com/install.sh | sh
+    touch "$OLLAMA_MARKER"
+  else
+    info "Ollama is already installed: $(ollama --version 2>/dev/null | tail -1)"
+  fi
+  if [[ -d /run/systemd/system ]] && systemctl list-unit-files ollama.service >/dev/null 2>&1; then
+    # Settings for a small server: local access only, one model, model kept in RAM, 8K context.
+    mkdir -p /etc/systemd/system/ollama.service.d
+    cat > /etc/systemd/system/ollama.service.d/snatchpark.conf <<EOF
+[Service]
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Environment=OLLAMA_KEEP_ALIVE=24h
+Environment=OLLAMA_NUM_PARALLEL=1
+Environment=OLLAMA_MAX_LOADED_MODELS=1
+Environment=OLLAMA_CONTEXT_LENGTH=8192
+EOF
+    systemctl daemon-reload
+    systemctl enable ollama.service >/dev/null 2>&1 || true
+    systemctl restart ollama.service
+  elif ! python3 -c "import urllib.request; urllib.request.urlopen('${OLLAMA_URL}/api/version', timeout=2)" 2>/dev/null; then
+    info "systemd not found: starting 'ollama serve' in the background (log /var/log/ollama.log)."
+    mkdir -p /usr/share/ollama/.ollama/models
+    OLLAMA_HOST=127.0.0.1:11434 OLLAMA_KEEP_ALIVE=24h OLLAMA_CONTEXT_LENGTH=8192 \
+      OLLAMA_MODELS=/usr/share/ollama/.ollama/models nohup ollama serve >/var/log/ollama.log 2>&1 &
+  fi
+  for _ in $(seq 1 60); do
+    python3 -c "import urllib.request; urllib.request.urlopen('${OLLAMA_URL}/api/version', timeout=2)" 2>/dev/null && break
+    sleep 1
+  done
+  info "Downloading model ${LOCAL_MODEL} (this can take some minutes) ..."
+  ollama pull "$LOCAL_MODEL" 2>&1 | tr '\r' '\n' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' \
+    | grep -E '^(success|Error|error)' \
+    || fail "cannot download ${LOCAL_MODEL}. Check the name at https://ollama.com/library"
+  # Change the config only after the model is ready.
+  info "Provider: local model ${LOCAL_MODEL} with Ollama (free, runs on this CPU)."
+  set_conf MINIMAX_API_KEY ""
+  set_conf MINIMAX_BASE_URL "${OLLAMA_URL}/v1"
+  set_conf MINIMAX_MODEL "$LOCAL_MODEL"
+  set_conf MINIMAX_FALLBACK_MODELS ""
+  set_conf AUTO_FREE_MODELS false
+  # A small CPU model: low temperature for stable tool calls, long timeout, short history for speed.
+  set_conf MINIMAX_TEMPERATURE 0.2
+  set_conf LLM_TIMEOUT 600
+  set_conf AGENT_MAX_HISTORY 10
+fi
 
 # 6. Command wrapper.
 cat > "$BIN_FILE" <<EOF
@@ -153,7 +228,7 @@ fi
 cat > "$UNIT_FILE" <<EOF
 [Unit]
 Description=SnatchPark AI Agent (MiniMax) - web chat and API
-After=network-online.target
+After=network-online.target ollama.service
 Wants=network-online.target
 
 [Service]
@@ -201,6 +276,8 @@ info "API      : http://${IP:-SERVER_IP}:${CONF_PORT:-8088}/api/chat"
 info "API key  : ${CONF_KEY}"
 info "Config   : ${CONF_FILE}"
 info "Memory   : ${DATA_DIR}/memory.db"
-if [[ -z "$CONF_MM" ]]; then
-  info "NEXT STEP: run the installer again with --openrouter-key KEY (free models) or --minimax-key KEY (paid MiniMax)."
+CONF_URL="$(conf_get MINIMAX_BASE_URL)"
+info "Model    : $(conf_get MINIMAX_MODEL) at ${CONF_URL}"
+if [[ -z "$CONF_MM" && "$CONF_URL" != *127.0.0.1* && "$CONF_URL" != *localhost* ]]; then
+  info "NEXT STEP: run the installer again with --local (free, this CPU), --openrouter-key KEY (free cloud) or --minimax-key KEY (paid)."
 fi

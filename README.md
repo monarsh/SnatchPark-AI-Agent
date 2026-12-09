@@ -1,6 +1,6 @@
 # SnatchPark AI Agent
 
-An AI agent that uses MiniMax (paid) or free OpenRouter models such as NVIDIA Nemotron 3 Ultra. It runs on a headless Debian server with an Intel (x86_64) CPU.
+An AI agent that uses a free local model on your CPU (Ollama), free OpenRouter models such as NVIDIA Nemotron 3 Ultra, or MiniMax (paid). It runs on a headless Debian server with an Intel (x86_64) CPU.
 
 - **Web chat**: a browser page at `http://SERVER:8088/`.
 - **API chat**: a REST API and an OpenAI-compatible API.
@@ -12,11 +12,14 @@ An AI agent that uses MiniMax (paid) or free OpenRouter models such as NVIDIA Ne
 ```bash
 git clone https://github.com/monarsh/SnatchPark-AI-Agent.git
 cd SnatchPark-AI-Agent
-sudo ./install.sh --openrouter-key YOUR_OPENROUTER_KEY   # free models (NVIDIA Nemotron 3 Ultra)
+sudo ./install.sh --local                                # free local model on this CPU (no key)
+# or
+sudo ./install.sh --openrouter-key YOUR_OPENROUTER_KEY   # free cloud models (NVIDIA Nemotron 3 Ultra)
 # or
 sudo ./install.sh --minimax-key YOUR_MINIMAX_KEY         # paid MiniMax API
 ```
 
+- Local: installs Ollama and `granite4.1:3b` (IBM Granite 4.1, 2.1 GB, tool calls). Works with 8 GB RAM, for example an Intel N150. Other model: `--local-model granite4:1b`.
 - Free key: https://openrouter.ai/keys (no payment needed). Default model `nvidia/nemotron-3-ultra-550b-a55b:free`.
 - Paid key: https://platform.minimax.io. Default model `MiniMax-M3`.
 
@@ -103,14 +106,22 @@ print(r.choices[0].message.content)
 |---|---|---|---|
 | OpenRouter | Free (`:free` models, rate limited) | `https://openrouter.ai/api/v1` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
 | MiniMax | Paid | `https://api.minimax.io/v1` | `MiniMax-M3` |
-| Local server | Free, needs much RAM | `http://127.0.0.1:8080/v1` | your model |
+| Local (Ollama) | Free, private, slower | `http://127.0.0.1:11434/v1` | `granite4.1:3b` |
 
 - If a model is gone (404) or rate limited (429), the agent tries the models in `MINIMAX_FALLBACK_MODELS` in order.
 - If a model does not support tools, the agent answers without the memory tools for that call. Memories in the prompt still work.
 - OpenRouter free models have daily request limits. The provider can log free requests: do not send secrets.
 - OpenRouter can stop a free model at any time. If all configured models fail, the agent reads the live OpenRouter list and tries free models with tool support (`AUTO_FREE_MODELS=true`). `FREE_MODEL_PREFER` sets the order and `FREE_MODEL_EXCLUDE` (default `gemma,qwen,...`) blocks models.
 - Config names start with `MINIMAX_` for history. They work for every provider.
-- A full MiniMax model needs more than 128 GB RAM at 4-bit, so a local server on the Intel CPU is not practical for it.
+- A full MiniMax model needs more than 128 GB RAM at 4-bit, so it cannot run locally on a small server.
+
+### Local model on a small Intel CPU (for example N150, 8 GB RAM)
+
+- `install.sh --local` installs Ollama, downloads the model and sets: temperature 0.2, timeout 600 s, history 10 messages.
+- Ollama listens on `127.0.0.1:11434` only. It keeps one model in RAM (`OLLAMA_KEEP_ALIVE=24h`) with an 8K context.
+- Speed: a 3B model answers in some seconds to some tens of seconds on a 4-core CPU. Do not use models above about 4B on 8 GB RAM.
+- Models that fit 8 GB RAM and support tools: `granite4.1:3b` (default), `granite4:3b`, `granite4:1b` (faster), `llama3.2:3b`, `phi4-mini`.
+- `uninstall.sh --purge` also removes Ollama and its models if `install.sh --local` installed Ollama.
 
 ## Development
 

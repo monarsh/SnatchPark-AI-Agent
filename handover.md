@@ -4,13 +4,14 @@ Read this file first in a new session.
 
 ## Current state
 
-- Version: **0.4.0** (see `VERSION` and `snatchpark/__init__.py`).
-- Branch: `main`. CI creates tag `v0.4.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
+- Version: **0.5.0** (see `VERSION` and `snatchpark/__init__.py`).
+- Branch: `main`. CI creates tag `v0.5.0` and its GitHub release. v0.1.0 has no GitHub release (tag push was blocked).
 - Status: works. 18 unit tests pass. Install, run and uninstall were tested.
 - The user tested a real MiniMax call: `MiniMax-M2` returned 404 (model removed). v0.2.0 uses `MiniMax-M3` with fallback. **Confirmed by the user: chat works on the real server with `MiniMax-M3`.**
 - Then the MiniMax account returned HTTP 402 (no credit). The user wants a free model. v0.3.0 added OpenRouter free MiniMax models, but OpenRouter ended them (404 "unavailable for free").
-- v0.4.0: default `nvidia/nemotron-3-ultra-550b-a55b:free`. The user asked for a free agentic model and said: not Gemma, not Qwen. Not yet confirmed by the user.
-- The user runs the agent with an OpenRouter key.
+- v0.4.0: default `nvidia/nemotron-3-ultra-550b-a55b:free`. The user asked for a free agentic model and said: not Gemma, not Qwen. Not confirmed by the user.
+- The user's server: Intel N150, 8 GB RAM, headless Debian. The user asked for a local free model.
+- v0.5.0: `install.sh --local` (Ollama + `granite4.1:3b`). Tested in the build session (4 cores): memory save in web chat 12 s, recall in API chat 7 s, both with tool calls. Not yet confirmed by the user.
 - Not tested in the build session: a real MiniMax API call (no key).
 
 ## Working rules from the user
@@ -40,9 +41,9 @@ Read this file first in a new session.
 | `snatchpark/agent.py` | Agent loop: memory in system prompt, tool calls, saves user + final answer only |
 | `snatchpark/server.py` | `ThreadingHTTPServer`: web page, REST API, OpenAI-compatible API, auth |
 | `snatchpark/web/index.html` | Web chat (vanilla JS, key in localStorage) |
-| `install.sh` / `uninstall.sh` | Debian install with systemd; uninstall with `--purge` |
+| `install.sh` / `uninstall.sh` | Debian install with systemd; `--local` installs Ollama; uninstall with `--purge` (removes Ollama only if SnatchPark installed it: marker `/etc/snatchpark/.ollama-installed-by-snatchpark`) |
 | `tests/test_agent.py` | Tests with a fake MiniMax server |
-| `.github/workflows/ci.yml` | Tests (Python 3.9, Debian 12/13), install test, release from `VERSION` on push to `main` |
+| `.github/workflows/ci.yml` | Tests (Python 3.9, Debian 12/13), install test, real local-model test (`local-model` job), release from `VERSION` on push to `main` |
 
 ## Design decisions
 
@@ -52,6 +53,7 @@ Read this file first in a new session.
 - Providers: config names stay `MINIMAX_*` for all providers (MiniMax, OpenRouter, local). `install.sh --openrouter-key` or `--minimax-key` sets URL, key, model and fallbacks.
 - Model fallback (`MINIMAX_FALLBACK_MODELS`): on 404 (model gone) or 429 (rate limit) the client tries the next model. Free OpenRouter models change often.
 - If a model does not support tools, the client retries the same call without tools.
+- Local model: `granite4.1:3b` because Ollama marks it with `tools`; `granite4.2:3b` has no `tools` mark. Ollama models stay in `/usr/share/ollama`.
 - Free-model discovery (`discover_free_models` in `llm.py`): OpenRouter only. Reads `GET /models`, keeps price 0 + `tools` support, removes `FREE_MODEL_EXCLUDE`, sorts by `FREE_MODEL_PREFER`. Cache 1 hour. Used only after all configured models fail.
 - Memory search is keyword overlap, not embeddings. Simple and has no dependencies.
 
