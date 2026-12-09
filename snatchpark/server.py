@@ -41,6 +41,13 @@ def _text_from_content(content) -> str:
     return ""
 
 
+def _step_text(event: dict) -> str:
+    """A tool step as a line of thinking text."""
+    if event.get("type") == "tool_call":
+        return f"\n[tool] {event.get('name')} {event.get('arguments') or ''}\n"
+    return f"[result] {event.get('result')}\n"
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "SnatchPark/" + __version__
     protocol_version = "HTTP/1.1"
@@ -145,6 +152,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/api/chat/stream":
             return self._chat_stream()
 
+        if method == "POST" and path == "/api/chat/live":
+            return self._chat_live()
+
         if method == "GET" and path == "/api/sessions":
             return self._json(200, {"sessions": store.list_sessions()})
 
@@ -185,8 +195,8 @@ class Handler(BaseHTTPRequestHandler):
 
         raise HttpError(404, "not found")
 
-    def _chat_stream(self):
-        """Server-sent events: live thinking, answer pieces and tool steps, then a "done" event."""
+    def _chat_request(self) -> tuple:
+        """Read and check the body of /api/chat/stream and /api/chat/live."""
         body = self._body()
         message = str(body.get("message", "")).strip()
         if not message:
@@ -195,34 +205,86 @@ class Handler(BaseHTTPRequestHandler):
         if sid is not None and not SESSION_ID_RE.match(str(sid)):
             raise HttpError(400, "session_id must match [A-Za-z0-9_.-]{1,64}")
         channel = body.get("channel") if body.get("channel") in ("web", "api") else "api"
+        return message, sid, channel
 
+    def _open_stream(self, content_type: str, headers: dict | None = None):
+        """Send the response headers of a live stream. Returns write(text).
+
+        If the client leaves, write() does nothing more: the agent finishes and saves the answer.
+        """
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.close_connection = True
-        client = {"gone": False}
+        gone = {"yes": False}
 
-        def send(event: dict) -> None:
-            if client["gone"]:
-                return  # the browser left: keep working, so the answer is still saved
+        def write(text: str) -> None:
+            if gone["yes"]:
+                return
             try:
-                self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode("utf-8"))
+                self.wfile.write(text.encode("utf-8"))
                 self.wfile.flush()
             except OSError:
-                client["gone"] = True
+                gone["yes"] = True
 
+        return write
+
+    def _run_streamed(self, message, sid, channel, on_event, on_done, on_error):
         try:
-            result = self.app.agent.chat(message, sid, channel, on_event=send)
-            send(dict(result, type="done"))
+            result = self.app.agent.chat(message, sid, channel, on_event=on_event)
         except (LLMError, ValueError) as exc:
             log.error("Stream chat error: %s", exc)
-            send({"type": "error", "error": str(exc)})
+            return on_error(str(exc))
         except Exception:  # noqa: BLE001
             log.exception("Unhandled error in stream chat")
-            send({"type": "error", "error": "internal server error"})
+            return on_error("internal server error")
+        on_done(result)
+
+    def _chat_stream(self):
+        """Server-sent events: live thinking, answer pieces and tool steps, then a "done" event."""
+        message, sid, channel = self._chat_request()
+        write = self._open_stream("text/event-stream; charset=utf-8")
+
+        def send(event: dict) -> None:
+            write("data: " + json.dumps(event) + "\n\n")
+
+        self._run_streamed(message, sid, channel, send,
+                           lambda result: send(dict(result, type="done")),
+                           lambda error: send({"type": "error", "error": error}))
+
+    def _chat_live(self):
+        """The simple live API: one JSON object per line (NDJSON). Only four kinds of line:
+
+        {"thinking": "..."}   a piece of thinking (tool calls and results are shown here too)
+        {"answer": "..."}     a piece of the answer
+        {"done": true, "session_id": "...", "reply": "...", "model": "...", "seconds": 1.2}
+        {"error": "..."}
+        """
+        message, sid, channel = self._chat_request()
+        write = self._open_stream("application/x-ndjson; charset=utf-8")
+
+        def line(obj: dict) -> None:
+            write(json.dumps(obj) + "\n")
+
+        def on_event(event: dict) -> None:
+            kind = event.get("type")
+            if kind == "thinking":
+                line({"thinking": event["text"]})
+            elif kind == "content":
+                line({"answer": event["text"]})
+            elif kind in ("tool_call", "tool_result"):
+                line({"thinking": _step_text(event)})
+
+        def on_done(result: dict) -> None:
+            line({"done": True, "session_id": result["session_id"], "reply": result["reply"],
+                  "model": result["model"], "seconds": result["seconds"]})
+
+        self._run_streamed(message, sid, channel, on_event, on_done, lambda error: line({"error": error}))
 
     def _openai_chat(self):
         body = self._body()
@@ -230,25 +292,48 @@ class Handler(BaseHTTPRequestHandler):
         user_msgs = [m for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
         if not user_msgs:
             raise HttpError(400, "messages must contain a user message")
-        text = _text_from_content(user_msgs[-1].get("content"))
+        text = _text_from_content(user_msgs[-1].get("content")).strip()
+        if not text:
+            raise HttpError(400, "the user message is empty")
         sid = self.headers.get("X-Session-Id") or body.get("session_id") or body.get("user") or None
-        result = self.app.agent.chat(text, sid, "api")
-
         completion_id = "chatcmpl-" + uuid.uuid4().hex
         created = int(time.time())
-        headers = {"X-Session-Id": result["session_id"]}
-        if body.get("stream"):
-            chunks = [
-                {"id": completion_id, "object": "chat.completion.chunk", "created": created,
-                 "model": "snatchpark-agent", "session_id": result["session_id"],
-                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": result["reply"]},
-                              "finish_reason": None}]},
-                {"id": completion_id, "object": "chat.completion.chunk", "created": created,
-                 "model": "snatchpark-agent", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-            ]
-            payload = "".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n"
-            return self._send(200, payload.encode("utf-8"), "text/event-stream", headers)
 
+        if body.get("stream"):
+            # Live stream in the OpenAI format. Thinking is in delta.reasoning_content
+            # (the format of DeepSeek, also read by Open WebUI, LobeChat and others).
+            sid = self.app.store.ensure_session(sid, "api", title=text[:80])
+            write = self._open_stream("text/event-stream; charset=utf-8", {"X-Session-Id": sid})
+
+            def chunk(delta: dict, finish=None) -> None:
+                write("data: " + json.dumps({
+                    "id": completion_id, "object": "chat.completion.chunk", "created": created,
+                    "model": "snatchpark-agent", "session_id": sid,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+                }) + "\n\n")
+
+            chunk({"role": "assistant", "content": ""})
+
+            def on_event(event: dict) -> None:
+                kind = event.get("type")
+                if kind == "thinking":
+                    chunk({"reasoning_content": event["text"]})
+                elif kind == "content":
+                    chunk({"content": event["text"]})
+                elif kind in ("tool_call", "tool_result"):
+                    chunk({"reasoning_content": _step_text(event)})
+
+            def on_done(result: dict) -> None:
+                chunk({}, "stop")
+                write("data: [DONE]\n\n")
+
+            def on_error(error: str) -> None:
+                write("data: " + json.dumps({"error": {"message": error, "type": "agent_error"}}) + "\n\n")
+                write("data: [DONE]\n\n")
+
+            return self._run_streamed(text, sid, "api", on_event, on_done, on_error)
+
+        result = self.app.agent.chat(text, sid, "api")
         return self._json(200, {
             "id": completion_id,
             "object": "chat.completion",
@@ -256,10 +341,11 @@ class Handler(BaseHTTPRequestHandler):
             "model": "snatchpark-agent",
             "session_id": result["session_id"],
             "choices": [{"index": 0, "message": {"role": "assistant", "content": result["reply"],
+                                                 "reasoning_content": result["thinking"],
                                                  "reasoning": result["thinking"]},
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-        }, headers)
+        }, {"X-Session-Id": result["session_id"]})
 
 
 class AgentServer(ThreadingHTTPServer):

@@ -158,6 +158,8 @@ class Agent:
             def call_model(tools):
                 router = _ThinkRouter(emit) if on_event else None
                 msg = self.llm.chat(messages, tools=tools, on_delta=router.feed if router else None)
+                if router:
+                    router.flush()
                 thinking, text = split_thinking(msg)
                 if thinking:
                     thoughts.append(thinking)
@@ -216,23 +218,41 @@ class Agent:
 
 
 class _ThinkRouter:
-    """Sends streamed pieces to on_event. Text inside <think>...</think> in the content goes to "thinking"."""
+    """Sends streamed pieces to on_event. Text inside <think>...</think> in the content goes to "thinking".
+
+    A tag can be split over two pieces ("<thi" + "nk>"), so a possible start of a tag is kept until the next piece.
+    """
 
     def __init__(self, emit):
         self.emit = emit
         self.in_think = False
+        self.held = ""
+
+    def _out(self, text: str) -> None:
+        if text:
+            self.emit({"type": "thinking" if self.in_think else "content", "text": text})
+
+    def flush(self) -> None:
+        """Send the text kept back at the end of the stream."""
+        held, self.held = self.held, ""
+        self._out(held)
 
     def feed(self, kind: str, text: str) -> None:
         if kind == "thinking":
             self.emit({"type": "thinking", "text": text})
             return
+        text = self.held + text
+        self.held = ""
         while text:
             tag = "</think>" if self.in_think else "<think>"
             idx = text.find(tag)
-            if idx < 0:
-                self.emit({"type": "thinking" if self.in_think else "content", "text": text})
-                return
-            if idx:
-                self.emit({"type": "thinking" if self.in_think else "content", "text": text[:idx]})
-            self.in_think = not self.in_think
-            text = text[idx + len(tag):]
+            if idx >= 0:
+                self._out(text[:idx])
+                self.in_think = not self.in_think
+                text = text[idx + len(tag):]
+                continue
+            # Keep back the end of the text if it can be the start of the tag.
+            keep = next((n for n in range(min(len(tag) - 1, len(text)), 0, -1) if tag.startswith(text[-n:])), 0)
+            self._out(text[:len(text) - keep])
+            self.held = text[len(text) - keep:]
+            return

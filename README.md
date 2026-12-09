@@ -71,6 +71,7 @@ Send the key in `Authorization: Bearer KEY` or `X-API-Key: KEY`.
 |---|---|---|
 | GET | `/health` | Status and version (no key) |
 | POST | `/api/chat` | `{"message": "...", "session_id": "optional"}`. The answer has `reply`, `thinking`, `steps` |
+| POST | `/api/chat/live` | Same body. **Simple live API** (see below): one JSON object per line |
 | POST | `/api/chat/stream` | Same body. Server-sent events: `session`, `thinking`, `content`, `tool_call`, `tool_result`, `round`, `done`, `error` |
 | GET | `/api/sessions` | List sessions from web and API |
 | GET / DELETE | `/api/sessions/{id}` | Read or delete one session |
@@ -79,6 +80,38 @@ Send the key in `Authorization: Bearer KEY` or `X-API-Key: KEY`.
 | DELETE | `/api/memory/{id}` | Delete one memory |
 | POST | `/v1/chat/completions` | OpenAI-compatible chat |
 | GET | `/v1/models` | OpenAI-compatible model list |
+
+### Simple live API (for other systems): `POST /api/chat/live`
+
+Body: `{"message": "...", "session_id": "optional"}`. The answer comes line by line. Each line is one JSON object with one of four keys:
+
+| Line | Meaning |
+|---|---|
+| `{"thinking": "..."}` | A piece of the thinking. Tool calls show here as `[tool] name {...}` and `[result] ...` |
+| `{"answer": "..."}` | A piece of the answer |
+| `{"done": true, "session_id": "...", "reply": "...", "model": "...", "seconds": 1.2}` | End. `reply` is the full final answer |
+| `{"error": "..."}` | End with an error |
+
+```bash
+curl -sN http://SERVER:8088/api/chat/live -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{"message": "Is 17 a prime number?"}'
+```
+
+```python
+import json, requests
+r = requests.post("http://SERVER:8088/api/chat/live", stream=True,
+                  headers={"Authorization": "Bearer " + KEY}, json={"message": "Is 17 a prime number?"})
+for line in r.iter_lines():
+    obj = json.loads(line)
+    if "thinking" in obj: print(obj["thinking"], end="", flush=True)
+    elif "answer" in obj: print(obj["answer"], end="", flush=True)
+    elif "done" in obj: session_id = obj["session_id"]
+    elif "error" in obj: raise RuntimeError(obj["error"])
+```
+
+### OpenAI-compatible live stream
+
+`POST /v1/chat/completions` with `"stream": true` streams live. The thinking is in `delta.reasoning_content` (the DeepSeek format, read by Open WebUI, LobeChat and others). The answer is in `delta.content`. Without streaming, the thinking is in `message.reasoning_content` (also `message.reasoning`).
 
 Example:
 

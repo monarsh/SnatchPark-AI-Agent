@@ -204,12 +204,14 @@ class TestUnits(Base):
         from snatchpark.agent import _ThinkRouter
         events = []
         r = _ThinkRouter(events.append)
-        for piece in ["<think>pl", "an</think>Hel", "lo"]:
+        for piece in ["<thi", "nk>pl", "an</th", "ink>Hel", "lo <b>"]:
             r.feed("content", piece)
+        r.feed("content", " <th")
+        r.flush()
         r.feed("thinking", "x")
         text = lambda kind: "".join(e["text"] for e in events if e["type"] == kind)
         self.assertEqual(text("thinking"), "planx")
-        self.assertEqual(text("content"), "Hello")
+        self.assertEqual(text("content"), "Hello <b> <th")
 
     def test_old_database_is_migrated(self):
         import sqlite3
@@ -408,6 +410,38 @@ class TestServer(Base):
         self.assertEqual(self.req("POST", "/api/chat/stream", {"message": " "})[0], 400)
         self.assertEqual(self.req("POST", "/api/chat/stream", {"message": "x", "session_id": "a b"})[0], 400)
         self.assertEqual(self.req("POST", "/api/chat/stream", {"message": "x"}, key=None)[0], 401)
+
+    def test_chat_live_simple_lines(self):
+        status, body, headers = self.req("POST", "/api/chat/live", {"message": "remember the door code is 4321"})
+        self.assertEqual(status, 200)
+        self.assertIn("application/x-ndjson", headers.get("Content-Type", ""))
+        lines = [json.loads(l) for l in body.splitlines() if l.strip()]
+        for obj in lines:  # every line has exactly one of the four keys
+            self.assertEqual(len({"thinking", "answer", "done", "error"} & set(obj)), 1, obj)
+        thinking = "".join(o.get("thinking", "") for o in lines)
+        self.assertIn("Let me think.", thinking)
+        self.assertIn("[tool] save_memory", thinking)
+        self.assertIn("[result] Saved memory", thinking)
+        done = lines[-1]
+        self.assertTrue(done["done"])
+        self.assertEqual(done["reply"], "Saved.")
+        self.assertTrue(done["session_id"])
+        self.assertEqual(self.req("POST", "/api/chat/live", {"message": ""})[0], 400)
+
+    def test_openai_stream_is_live_with_reasoning(self):
+        status, body, headers = self.req("POST", "/v1/chat/completions", {
+            "stream": True, "user": "oa-1", "messages": [{"role": "user", "content": "remember x is 5"}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("X-Session-Id"), "oa-1")
+        chunks = [json.loads(l[6:]) for l in body.splitlines() if l.startswith("data: {")]
+        deltas = [c["choices"][0]["delta"] for c in chunks]
+        reasoning = "".join(d.get("reasoning_content", "") for d in deltas)
+        content = "".join(d.get("content", "") for d in deltas)
+        self.assertIn("Let me think.", reasoning)
+        self.assertIn("[tool] save_memory", reasoning)
+        self.assertIn("Saved.", content)
+        self.assertEqual(chunks[-1]["choices"][0]["finish_reason"], "stop")
+        self.assertTrue(body.strip().endswith("data: [DONE]"))
 
     def test_openai_stream(self):
         status, body, _ = self.req("POST", "/v1/chat/completions", {

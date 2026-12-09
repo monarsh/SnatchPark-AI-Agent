@@ -2,6 +2,16 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.7.0 — 2026-12-09
+
+### Added
+- Simple live API for other systems: `POST /api/chat/live`. One JSON object per line with one of four keys: `thinking`, `answer`, `done`, `error`. Tool calls and results show in `thinking` as `[tool] ...` and `[result] ...`.
+- `POST /v1/chat/completions` with `"stream": true` now streams live (before: one chunk at the end). Thinking is in `delta.reasoning_content`. Works with the official `openai` Python package.
+- Non-streamed OpenAI answers also have `message.reasoning_content` (`message.reasoning` stays).
+
+### Fixed
+- Live streams: a `<think>` tag split over two pieces no longer makes the answer show as thinking.
+
 ## v0.6.0 — 2026-12-09
 
 ### Added
