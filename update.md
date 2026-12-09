@@ -2,6 +2,23 @@
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
 
+## v0.6.0 — 2026-12-09
+
+### Added
+- Web chat: delete a session with the ✕ in the session list or the "Delete session" button.
+- Web chat: "Thinking and steps" panel for each answer. It shows the model's thinking and the agent's tool calls and results, live while the model works.
+- Thinking and steps are saved with each answer and show again when a session opens (database migration adds `messages.meta`).
+- API: `POST /api/chat/stream` (server-sent events). `/api/chat` answers also have `thinking`, `steps`, `model`, `seconds`. The OpenAI-compatible answer has `message.reasoning`.
+- Thinking is read from `reasoning` / `reasoning_content` fields and from `<think>` blocks.
+- `install.sh --prune`: delete every Ollama model except the agent's model, and the GPU libraries.
+
+### Changed
+- Default local model is `granite4.2:3b` (shows its thinking, tool calls). `install.sh` changes an old `granite4.1:3b` config and removes the old model.
+- `install.sh --local` removes Ollama's NVIDIA CUDA and AMD ROCm libraries when the server has no such GPU (frees about 2.5 GB).
+
+### Fixed
+- Web chat: an empty or cancelled API key no longer opens the key prompt again and again.
+
 ## v0.5.0 — 2026-12-09
 
 ### Added

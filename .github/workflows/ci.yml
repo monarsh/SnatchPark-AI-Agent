@@ -68,7 +68,7 @@ jobs:
           ! id snatchpark
 
   local-model:
-    name: Local model (Ollama + granite4.1:3b, systemd)
+    name: Local model (Ollama + granite4.2:3b, systemd)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -101,6 +101,19 @@ jobs:
           r = chat("What is my car plate?", "api")
           if "1234" not in r["reply"]:
               print("::warning::The small model did not recall the memory in this run.")
+          # Streaming chat: live thinking and the final answer.
+          req = urllib.request.Request(base + "/api/chat/stream", method="POST",
+              data=json.dumps({"message": "Is 17 a prime number? Answer briefly.", "channel": "web"}).encode(),
+              headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+          events = [json.loads(l[6:]) for l in urllib.request.urlopen(req, timeout=900).read().decode().splitlines()
+                    if l.startswith("data: ")]
+          done = events[-1]
+          print("stream events:", [e["type"] for e in events][:8], "... total", len(events))
+          print("thinking:", done.get("thinking", "")[:300])
+          print("reply:", done.get("reply"))
+          assert done["type"] == "done" and done["reply"]
+          if not any(e["type"] == "thinking" for e in events):
+              print("::warning::No thinking events from the local model.")
           PY2
       - name: Uninstall (purge removes Ollama)
         run: |

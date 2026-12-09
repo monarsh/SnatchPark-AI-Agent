@@ -91,10 +91,37 @@ class FakeMiniMax(BaseHTTPRequestHandler):
             system = msgs[0]["content"]
             mems = [line for line in system.splitlines() if line.startswith("- [#")]
             msg = {"role": "assistant", "content": "<think>hmm</think>MEMS:" + "|".join(mems)}
+        if body.get("stream"):
+            return self._stream(msg)
         out = json.dumps({"choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
                           "base_resp": {"status_code": 0, "status_msg": ""}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+    def _stream(self, msg):
+        """Send msg as OpenAI-style SSE chunks: reasoning field, content in pieces, tool call args in pieces."""
+        def delta(d):
+            return "data: " + json.dumps({"choices": [{"index": 0, "delta": d}]}) + "\n\n"
+        parts = [": PROCESSING\n\n", delta({"role": "assistant", "reasoning": "Let me "}),
+                 delta({"reasoning": "think."})]
+        content = msg.get("content") or ""
+        if content:
+            half = len(content) // 2
+            parts += [delta({"content": content[:half]}), delta({"content": content[half:]})]
+        for i, call in enumerate(msg.get("tool_calls") or []):
+            args = call["function"]["arguments"]
+            parts.append(delta({"tool_calls": [{"index": i, "id": call["id"], "type": "function",
+                                                "function": {"name": call["function"]["name"],
+                                                             "arguments": args[:5]}}]}))
+            parts.append(delta({"tool_calls": [{"index": i, "function": {"arguments": args[5:]}}]}))
+        parts.append("data: [DONE]\n\n")
+        out = "".join(parts).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -165,6 +192,37 @@ class TestUnits(Base):
         self.assertIn("blue", hits[0]["content"])
         self.assertTrue(store.delete_memory(a))
         self.assertEqual(store.search_memories("colour"), [])
+
+    def test_split_thinking(self):
+        from snatchpark.llm import split_thinking
+        self.assertEqual(split_thinking({"content": "<think>plan</think>Hi"}), ("plan", "Hi"))
+        self.assertEqual(split_thinking({"content": "Hi", "reasoning": "why"}), ("why", "Hi"))
+        self.assertEqual(split_thinking({"content": "a</think>Hi"}), ("a", "Hi"))
+        self.assertEqual(split_thinking({"content": None}), ("", ""))
+
+    def test_think_router(self):
+        from snatchpark.agent import _ThinkRouter
+        events = []
+        r = _ThinkRouter(events.append)
+        for piece in ["<think>pl", "an</think>Hel", "lo"]:
+            r.feed("content", piece)
+        r.feed("thinking", "x")
+        text = lambda kind: "".join(e["text"] for e in events if e["type"] == kind)
+        self.assertEqual(text("thinking"), "planx")
+        self.assertEqual(text("content"), "Hello")
+
+    def test_old_database_is_migrated(self):
+        import sqlite3
+        conn = sqlite3.connect(self.cfg.db_path)
+        conn.executescript(
+            "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, "
+            "role TEXT NOT NULL, content TEXT NOT NULL, channel TEXT NOT NULL, created_at REAL NOT NULL);"
+            "INSERT INTO messages(session_id, role, content, channel, created_at) VALUES ('s1','user','hi','web',1);")
+        conn.close()
+        store = MemoryStore(self.cfg.db_path)
+        msgs = store.get_messages("s1")
+        self.assertEqual(msgs[0]["content"], "hi")
+        self.assertEqual(msgs[0]["steps"], [])
 
     def test_invalid_session_id(self):
         store = MemoryStore(self.cfg.db_path)
@@ -316,6 +374,40 @@ class TestServer(Base):
         self.assertEqual(self.req("POST", "/api/chat", {"message": ""})[0], 400)
         self.assertEqual(self.req("POST", "/api/chat", {"message": "x", "session_id": "bad id!"})[0], 400)
         self.assertEqual(self.req("GET", "/nope", key=None)[0], 404)
+
+    def test_chat_stream_shows_thinking_and_steps(self):
+        status, body, headers = self.req("POST", "/api/chat/stream",
+                                         {"message": "remember the gate code is 777", "channel": "web"})
+        self.assertEqual(status, 200)
+        self.assertIn("text/event-stream", headers.get("Content-Type", ""))
+        events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
+        types = [e["type"] for e in events]
+        self.assertEqual(types[0], "session")
+        self.assertIn("thinking", types)
+        self.assertIn("tool_call", types)
+        self.assertIn("tool_result", types)
+        self.assertEqual(types[-1], "done")
+        call = next(e for e in events if e["type"] == "tool_call")
+        self.assertEqual(json.loads(call["arguments"]), {"content": "the gate code is 777"})
+        done = events[-1]
+        self.assertEqual(done["reply"], "Saved.")  # <think>done</think> moved to thinking
+        self.assertIn("Let me think.", done["thinking"])
+        self.assertIn("done", done["thinking"])
+
+        # Thinking and steps are saved and come back with the session.
+        status, body, _ = self.req("GET", "/api/sessions/" + done["session_id"])
+        saved = json.loads(body)["messages"][1]
+        self.assertIn("Let me think.", saved["thinking"])
+        self.assertIn("tool_call", [st["type"] for st in saved["steps"]])
+
+        # Memory saved by the stream chat is visible to the API chat.
+        status, body, _ = self.req("POST", "/api/chat", {"message": "what is the gate code?"})
+        self.assertIn("gate code is 777", json.loads(body)["reply"])
+
+    def test_chat_stream_bad_request(self):
+        self.assertEqual(self.req("POST", "/api/chat/stream", {"message": " "})[0], 400)
+        self.assertEqual(self.req("POST", "/api/chat/stream", {"message": "x", "session_id": "a b"})[0], 400)
+        self.assertEqual(self.req("POST", "/api/chat/stream", {"message": "x"}, key=None)[0], 401)
 
     def test_openai_stream(self):
         status, body, _ = self.req("POST", "/v1/chat/completions", {

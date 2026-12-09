@@ -51,6 +51,30 @@ def strip_thinking(text: str) -> str:
     return text.strip()
 
 
+def split_thinking(msg: dict) -> tuple:
+    """Return (thinking, answer) from a model message.
+
+    Thinking comes from the `reasoning` / `reasoning_content` field (Ollama, OpenRouter, DeepSeek style)
+    or from <think>...</think> blocks in the content (MiniMax style).
+    """
+    parts = []
+    for key in ("reasoning_content", "reasoning"):
+        value = msg.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+            break
+    content = msg.get("content") or ""
+    if not isinstance(content, str):
+        content = ""
+    parts += [p.strip() for p in re.findall(r"<think>(.*?)</think>", content, re.DOTALL) if p.strip()]
+    rest = _THINK_RE.sub("", content)
+    if "</think>" in rest:  # unbalanced block: the text before the close tag is thinking
+        head, rest = rest.rsplit("</think>", 1)
+        if head.replace("<think>", "").strip():
+            parts.append(head.replace("<think>", "").strip())
+    return "\n\n".join(parts), rest.strip()
+
+
 class MiniMaxClient:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -107,10 +131,11 @@ class MiniMaxClient:
                 out.append(m)
         return out
 
-    def chat(self, messages: list, tools: list | None = None) -> dict:
+    def chat(self, messages: list, tools: list | None = None, on_delta=None) -> dict:
         """Call the model. If a model is gone or rate limited, try the fallback models in order.
 
         If all configured models fail on OpenRouter, try the free models from the live model list.
+        With on_delta(kind, text), the answer is streamed: kind is "thinking" or "content".
         """
         last: LLMError | None = None
         tried: set = set()
@@ -131,12 +156,12 @@ class MiniMaxClient:
             tried.add(model)
             try:
                 try:
-                    msg = self._chat_model(model, messages, tools)
+                    msg = self._chat_model(model, messages, tools, on_delta)
                 except LLMError as exc:
                     if not (tools and _tools_unsupported(exc)):
                         raise
                     log.warning("Model %s does not support tools. Memory tools are off for this call.", model)
-                    msg = self._chat_model(model, messages, None)
+                    msg = self._chat_model(model, messages, None, on_delta)
             except LLMError as exc:
                 if not _try_next_model(exc):
                     raise
@@ -152,7 +177,7 @@ class MiniMaxClient:
                        "Check MINIMAX_MODEL and MINIMAX_FALLBACK_MODELS in /etc/snatchpark/snatchpark.env.",
                        last.status if last else 404)
 
-    def _chat_model(self, model: str, messages: list, tools: list | None) -> dict:
+    def _chat_model(self, model: str, messages: list, tools: list | None, on_delta=None) -> dict:
         body = {
             "model": model,
             "messages": messages,
@@ -161,6 +186,9 @@ class MiniMaxClient:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
+        if on_delta is not None:
+            body["stream"] = True
+            return self._stream(body, on_delta)
         data = self._post("/chat/completions", body)
 
         base = data.get("base_resp") or {}
@@ -171,7 +199,8 @@ class MiniMaxClient:
             raise LLMError(f"Unexpected MiniMax response: {json.dumps(data)[:300]}")
         return choices[0]["message"]
 
-    def _post(self, path: str, body: dict) -> dict:
+    def _open(self, path: str, body: dict):
+        """POST the body and return the open HTTP response. Retries on 429, 5xx and connection errors."""
         url = self.cfg.minimax_base_url.rstrip("/") + path
         payload = json.dumps(body).encode("utf-8")
         headers = {"Content-Type": "application/json"}
@@ -184,8 +213,7 @@ class MiniMaxClient:
         for attempt in range(3):
             req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=self.cfg.llm_timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                return urllib.request.urlopen(req, timeout=self.cfg.llm_timeout)
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", "replace")[:300]
                 last_error, last_status = f"HTTP {exc.code}: {detail}", exc.code
@@ -193,13 +221,78 @@ class MiniMaxClient:
                     break
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 last_error = f"connection error: {exc}"
-            except json.JSONDecodeError as exc:
-                last_error = f"invalid JSON from model: {exc}"
-                break
-            log.warning("MiniMax request failed (attempt %d): %s", attempt + 1, last_error)
+            log.warning("Model request failed (attempt %d): %s", attempt + 1, last_error)
             if attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
         if last_status == 402:
-            last_error += (" -- The account has no credit. Add credit, or use free MiniMax models: "
-                           "sudo ./install.sh --openrouter-key KEY (free key at https://openrouter.ai/keys).")
+            last_error += (" -- The account has no credit. Add credit, or use a free model: "
+                           "sudo ./install.sh --local (this CPU) or --openrouter-key KEY (https://openrouter.ai/keys).")
         raise LLMError(f"Model request failed: {last_error}", last_status)
+
+    def _post(self, path: str, body: dict) -> dict:
+        try:
+            with self._open(path, body) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise LLMError(f"Model request failed: invalid JSON from model: {exc}")
+        except (TimeoutError, OSError) as exc:
+            raise LLMError(f"Model request failed: connection error: {exc}")
+
+    def _stream(self, body: dict, on_delta) -> dict:
+        """Read a streamed (SSE) answer. Calls on_delta for each piece; returns the full message."""
+        content, reasoning, calls = [], [], {}
+        try:
+            with self._open("/chat/completions", body) as resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue  # empty lines and comments such as ": OPENROUTER PROCESSING"
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if chunk.get("error"):
+                        err = chunk["error"]
+                        code = err.get("code") if isinstance(err, dict) else None
+                        status = int(code) if str(code).isdigit() else 0
+                        message = err.get("message", err) if isinstance(err, dict) else err
+                        raise LLMError(f"Model request failed: HTTP {status}: {message}", status)
+                    for choice in chunk.get("choices") or []:
+                        delta = choice.get("delta") or {}
+                        piece = delta.get("reasoning_content") or delta.get("reasoning")
+                        if isinstance(piece, str) and piece:
+                            reasoning.append(piece)
+                            on_delta("thinking", piece)
+                        piece = delta.get("content")
+                        if isinstance(piece, str) and piece:
+                            content.append(piece)
+                            on_delta("content", piece)
+                        for tc in delta.get("tool_calls") or []:
+                            index = tc.get("index", len(calls))
+                            cur = calls.setdefault(index, {"id": "", "type": "function",
+                                                           "function": {"name": "", "arguments": ""}})
+                            if tc.get("id"):
+                                cur["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name") and not cur["function"]["name"]:
+                                cur["function"]["name"] = fn["name"]
+                            args = fn.get("arguments")
+                            if isinstance(args, dict):
+                                args = json.dumps(args)
+                            if args:
+                                cur["function"]["arguments"] += args
+        except (TimeoutError, OSError) as exc:
+            raise LLMError(f"Model request failed: connection error while streaming: {exc}")
+        msg: dict = {"role": "assistant", "content": "".join(content)}
+        if reasoning:
+            msg["reasoning"] = "".join(reasoning)
+        if calls:
+            msg["tool_calls"] = []
+            for index in sorted(calls):
+                call = calls[index]
+                call["id"] = call["id"] or f"call_{index}"
+                msg["tool_calls"].append(call)
+        return msg

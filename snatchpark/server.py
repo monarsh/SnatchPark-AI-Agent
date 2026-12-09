@@ -16,7 +16,7 @@ from . import __version__
 from .agent import Agent
 from .config import Config
 from .llm import LLMError
-from .memory import MemoryStore
+from .memory import SESSION_ID_RE, MemoryStore
 
 log = logging.getLogger("snatchpark.server")
 
@@ -142,6 +142,9 @@ class Handler(BaseHTTPRequestHandler):
             result = agent.chat(str(body.get("message", "")), body.get("session_id") or None, channel)
             return self._json(200, result)
 
+        if method == "POST" and path == "/api/chat/stream":
+            return self._chat_stream()
+
         if method == "GET" and path == "/api/sessions":
             return self._json(200, {"sessions": store.list_sessions()})
 
@@ -182,6 +185,45 @@ class Handler(BaseHTTPRequestHandler):
 
         raise HttpError(404, "not found")
 
+    def _chat_stream(self):
+        """Server-sent events: live thinking, answer pieces and tool steps, then a "done" event."""
+        body = self._body()
+        message = str(body.get("message", "")).strip()
+        if not message:
+            raise HttpError(400, "message is empty")
+        sid = body.get("session_id") or None
+        if sid is not None and not SESSION_ID_RE.match(str(sid)):
+            raise HttpError(400, "session_id must match [A-Za-z0-9_.-]{1,64}")
+        channel = body.get("channel") if body.get("channel") in ("web", "api") else "api"
+
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        client = {"gone": False}
+
+        def send(event: dict) -> None:
+            if client["gone"]:
+                return  # the browser left: keep working, so the answer is still saved
+            try:
+                self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode("utf-8"))
+                self.wfile.flush()
+            except OSError:
+                client["gone"] = True
+
+        try:
+            result = self.app.agent.chat(message, sid, channel, on_event=send)
+            send(dict(result, type="done"))
+        except (LLMError, ValueError) as exc:
+            log.error("Stream chat error: %s", exc)
+            send({"type": "error", "error": str(exc)})
+        except Exception:  # noqa: BLE001
+            log.exception("Unhandled error in stream chat")
+            send({"type": "error", "error": "internal server error"})
+
     def _openai_chat(self):
         body = self._body()
         msgs = body.get("messages") or []
@@ -213,7 +255,8 @@ class Handler(BaseHTTPRequestHandler):
             "created": created,
             "model": "snatchpark-agent",
             "session_id": result["session_id"],
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": result["reply"]},
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": result["reply"],
+                                                 "reasoning": result["thinking"]},
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         }, headers)

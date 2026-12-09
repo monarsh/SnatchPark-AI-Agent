@@ -2,8 +2,9 @@
 # SnatchPark AI Agent installer for headless Debian (Intel/AMD x86_64).
 # Usage: sudo ./install.sh [--local [--local-model M] | --openrouter-key KEY | --minimax-key KEY]
 #                          [--port PORT] [--host HOST] [--model MODEL] [--no-start]
-#   --local          : free local model on this CPU with Ollama, default granite4.1:3b (about 2 GB, 8 GB RAM is enough)
+#   --local          : free local model on this CPU with Ollama, default granite4.2:3b (about 2 GB, 8 GB RAM is enough)
 #   --local-model M  : Ollama model for --local (https://ollama.com/library)
+#   --prune          : free disk space: delete every Ollama model except the agent's local model
 #   --openrouter-key : free cloud models through OpenRouter, default NVIDIA Nemotron 3 Ultra (https://openrouter.ai/keys)
 #   --minimax-key    : paid MiniMax API (https://platform.minimax.io)
 set -euo pipefail
@@ -24,7 +25,9 @@ HOST=""
 MODEL=""
 START=1
 LOCAL=0
-LOCAL_MODEL="granite4.1:3b"
+LOCAL_MODEL="granite4.2:3b"
+PRUNE=0
+OLD_LOCAL_MODEL=""
 OLLAMA_URL="http://127.0.0.1:11434"
 OLLAMA_MARKER="${CONF_DIR}/.ollama-installed-by-snatchpark"
 
@@ -41,7 +44,8 @@ while [[ $# -gt 0 ]]; do
     --no-start) START=0; shift ;;
     --local) LOCAL=1; shift ;;
     --local-model) LOCAL=1; LOCAL_MODEL="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    --prune) PRUNE=1; shift ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) fail "unknown option: $1" ;;
   esac
 done
@@ -122,6 +126,13 @@ if grep -qE '^MINIMAX_MODEL=minimax/.*:free[[:space:]]*$' "$CONF_FILE"; then
   set_conf MINIMAX_MODEL "nvidia/nemotron-3-ultra-550b-a55b:free"
   set_conf MINIMAX_FALLBACK_MODELS "nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free,openrouter/free"
 fi
+# Migration: v0.5.0 local model granite4.1:3b shows no thinking. Change to the default local model.
+if [[ $CHOICES -eq 0 ]] && grep -qE '^MINIMAX_MODEL=granite4\.1:3b[[:space:]]*$' "$CONF_FILE" \
+   && grep -qE '^MINIMAX_BASE_URL=http://127\.0\.0\.1:11434' "$CONF_FILE"; then
+  info "Changing local model granite4.1:3b to ${LOCAL_MODEL} (shows its thinking) ..."
+  LOCAL=1
+  OLD_LOCAL_MODEL="granite4.1:3b"
+fi
 # Migration: MiniMax removed MiniMax-M2 from its API.
 if grep -qE '^MINIMAX_MODEL=MiniMax-M2[[:space:]]*$' "$CONF_FILE"; then
   info "Changing MINIMAX_MODEL from MiniMax-M2 (removed by MiniMax) to MiniMax-M3 ..."
@@ -155,6 +166,23 @@ fi
 chown "root:$APP_NAME" "$CONF_DIR" "$CONF_FILE"
 chmod 750 "$CONF_DIR"
 chmod 640 "$CONF_FILE"
+
+# Free disk space: Ollama's GPU libraries are of no use without that GPU (about 2.5 GB for NVIDIA CUDA).
+remove_gpu_libs() {
+  local lib d
+  lib="$(dirname "$(dirname "$(readlink -f "$(command -v ollama)")")")/lib/ollama"
+  if ! command -v nvidia-smi >/dev/null 2>&1 && [[ ! -e /proc/driver/nvidia ]]; then
+    for d in "$lib"/cuda_v*; do
+      [[ -d "$d" ]] && { info "No NVIDIA GPU: removing $(du -sh "$d" | cut -f1) ${d}"; rm -rf "$d"; }
+    done
+  fi
+  if [[ ! -e /dev/kfd ]]; then
+    for d in "$lib"/rocm*; do
+      [[ -d "$d" ]] && { info "No AMD GPU: removing $(du -sh "$d" | cut -f1) ${d}"; rm -rf "$d"; }
+    done
+  fi
+  return 0
+}
 
 # 5b. Local model: install Ollama and download the model.
 if [[ $LOCAL -eq 1 ]]; then
@@ -199,6 +227,11 @@ EOF
   ollama pull "$LOCAL_MODEL" 2>&1 | tr '\r' '\n' | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' \
     | grep -E '^(success|Error|error)' \
     || fail "cannot download ${LOCAL_MODEL}. Check the name at https://ollama.com/library"
+  remove_gpu_libs
+  if [[ -n "$OLD_LOCAL_MODEL" && "$OLD_LOCAL_MODEL" != "$LOCAL_MODEL" ]]; then
+    info "Removing old model ${OLD_LOCAL_MODEL} ..."
+    ollama rm "$OLD_LOCAL_MODEL" >/dev/null 2>&1 || true
+  fi
   # Change the config only after the model is ready.
   info "Provider: local model ${LOCAL_MODEL} with Ollama (free, runs on this CPU)."
   set_conf MINIMAX_API_KEY ""
@@ -210,6 +243,22 @@ EOF
   set_conf MINIMAX_TEMPERATURE 0.2
   set_conf LLM_TIMEOUT 600
   set_conf AGENT_MAX_HISTORY 10
+fi
+
+# 5c. --prune: keep only the agent's local model.
+if [[ $PRUNE -eq 1 ]]; then
+  KEEP="$(grep -E '^MINIMAX_MODEL=' "$CONF_FILE" | tail -1 | cut -d= -f2-)"
+  grep -qE '^MINIMAX_BASE_URL=http://(127\.0\.0\.1|localhost):11434' "$CONF_FILE" \
+    || fail "--prune works only with a local model (use --local)."
+  command -v ollama >/dev/null 2>&1 || fail "Ollama is not installed."
+  [[ "$KEEP" == *:* ]] || KEEP="${KEEP}:latest"
+  for m in $(ollama list | awk 'NR > 1 {print $1}'); do
+    [[ "$m" == "$KEEP" ]] && continue
+    info "Removing model ${m} ..."
+    ollama rm "$m" >/dev/null 2>&1
+  done
+  remove_gpu_libs
+  info "Kept only ${KEEP}. Ollama models use $(du -sh /usr/share/ollama 2>/dev/null | cut -f1)."
 fi
 
 # 6. Command wrapper.

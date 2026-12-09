@@ -5,6 +5,7 @@ All channels (web, api) use the same database, so sessions and memories are shar
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
@@ -64,6 +65,9 @@ class MemoryStore:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA foreign_keys=ON")
             self._conn.executescript(SCHEMA)
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(messages)")}
+            if "meta" not in cols:  # v0.6.0: thinking and steps of each answer
+                self._conn.execute("ALTER TABLE messages ADD COLUMN meta TEXT NOT NULL DEFAULT ''")
             self._conn.commit()
 
     def close(self) -> None:
@@ -113,11 +117,12 @@ class MemoryStore:
 
     # ----- messages -----
 
-    def add_message(self, session_id: str, role: str, content: str, channel: str) -> None:
+    def add_message(self, session_id: str, role: str, content: str, channel: str,
+                    meta: dict | None = None) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO messages(session_id, role, content, channel, created_at) VALUES (?,?,?,?,?)",
-                (session_id, role, content, channel, time.time()),
+                "INSERT INTO messages(session_id, role, content, channel, created_at, meta) VALUES (?,?,?,?,?,?)",
+                (session_id, role, content, channel, time.time(), json.dumps(meta) if meta else ""),
             )
             self._conn.commit()
 
@@ -125,17 +130,28 @@ class MemoryStore:
         with self._lock:
             if limit:
                 rows = self._conn.execute(
-                    "SELECT role, content, channel, created_at FROM messages WHERE session_id=? "
+                    "SELECT role, content, channel, created_at, meta FROM messages WHERE session_id=? "
                     "ORDER BY id DESC LIMIT ?",
                     (session_id, limit),
                 ).fetchall()
                 rows = list(reversed(rows))
             else:
                 rows = self._conn.execute(
-                    "SELECT role, content, channel, created_at FROM messages WHERE session_id=? ORDER BY id",
+                    "SELECT role, content, channel, created_at, meta FROM messages WHERE session_id=? ORDER BY id",
                     (session_id,),
                 ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            item = dict(r)
+            raw = item.pop("meta", "")
+            try:
+                meta = json.loads(raw) if raw else {}
+            except ValueError:
+                meta = {}
+            item["thinking"] = meta.get("thinking", "")
+            item["steps"] = meta.get("steps", [])
+            out.append(item)
+        return out
 
     # ----- long-term memory (shared by every session and channel) -----
 

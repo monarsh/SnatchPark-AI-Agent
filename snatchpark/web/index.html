@@ -37,6 +37,17 @@
   button.ghost { background:none; border:1px solid var(--line); color:var(--text); border-radius:6px; padding:4px 10px; cursor:pointer; font-size:13px; }
   button:disabled { opacity:.5; cursor:default; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
+  .item { display:flex; gap:6px; align-items:flex-start; }
+  .item .txt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .item .del { visibility:hidden; background:none; border:none; color:var(--muted); cursor:pointer; padding:0 2px; font-size:14px; }
+  .item:hover .del, .item.active .del { visibility:visible; }
+  .item .del:hover, button.danger:hover { color:#d33; border-color:#d33; }
+  details.think { margin:0 0 8px; border-left:3px solid var(--line); padding:2px 0 2px 10px; color:var(--muted); font-size:13px; }
+  details.think summary { cursor:pointer; user-select:none; }
+  details.think .tbody { white-space:pre-wrap; margin-top:6px; max-height:320px; overflow-y:auto; }
+  details.think .tbody > div:not(.step) + .step, details.think .step + div:not(.step) { margin-top:8px; }
+  details.think .step { margin-top:6px; font-family:ui-monospace, Menlo, Consolas, monospace; font-size:12px; white-space:pre-wrap; }
+  .msg .answer { white-space:pre-wrap; }
   @media (max-width:700px) { aside { display:none; } }
 </style>
 </head>
@@ -52,6 +63,7 @@
 <main>
   <header>
     <div class="sid" id="sid">New session</div>
+    <button class="ghost danger" id="delBtn" title="Delete this session" disabled>Delete session</button>
     <button class="ghost" id="keyBtn">API key</button>
   </header>
   <div id="log"><div class="empty">Send a message to start. Memory is shared with every web and API session.</div></div>
@@ -67,9 +79,15 @@ const $ = (id) => document.getElementById(id);
 const fmtTime = (t) => new Date(t * 1000).toLocaleString();
 
 function apiKey() { return localStorage.getItem("snatchpark_key") || ""; }
+let asking = false;
 function askKey() {
+  if (asking) return;  // one prompt at a time, even when several requests get 401
+  asking = true;
   const k = prompt("Enter the agent API key (AGENT_API_KEY from /etc/snatchpark/snatchpark.env):", apiKey());
-  if (k !== null) { localStorage.setItem("snatchpark_key", k.trim()); refresh(); }
+  asking = false;
+  if (k === null || !k.trim()) return;  // cancelled or empty: do not ask again in a loop
+  localStorage.setItem("snatchpark_key", k.trim());
+  refresh();
 }
 
 async function api(method, path, body) {
@@ -88,11 +106,61 @@ function addMsg(role, text, meta) {
   if (empty) empty.remove();
   const div = document.createElement("div");
   div.className = "msg " + role;
-  div.textContent = text;
+  const answer = document.createElement("div");
+  answer.className = "answer";
+  answer.textContent = text;
+  div.appendChild(answer);
   if (meta) { const m = document.createElement("div"); m.className = "meta"; m.textContent = meta; div.appendChild(m); }
   log.appendChild(div);
   log.scrollTop = log.scrollHeight;
   return div;
+}
+
+// The "Thinking" panel above an answer: the model's thinking and the agent's steps (tool calls).
+function thinkPanel(msgDiv, open) {
+  const d = document.createElement("details");
+  d.className = "think";
+  d.open = open;
+  const sum = document.createElement("summary");
+  sum.textContent = "Thinking…";
+  const body = document.createElement("div");
+  body.className = "tbody";
+  d.append(sum, body);
+  msgDiv.insertBefore(d, msgDiv.firstChild);
+  let thinkNode = null;
+  return {
+    el: d, summary: sum,
+    think(text) {
+      if (!thinkNode) { thinkNode = document.createElement("div"); body.appendChild(thinkNode); }
+      thinkNode.textContent += text;
+      body.scrollTop = body.scrollHeight;
+    },
+    step(text) {
+      thinkNode = null;  // thinking after a step starts a new block
+      const s = document.createElement("div");
+      s.className = "step";
+      s.textContent = text;
+      body.appendChild(s);
+      body.scrollTop = body.scrollHeight;
+    },
+    isEmpty() { return !body.childNodes.length; },
+  };
+}
+
+function stepText(st) {
+  if (st.type === "tool_call") return "→ " + st.name + "(" + (st.arguments || "") + ")";
+  if (st.type === "tool_result") return "← " + st.name + ": " + st.result;
+  return "";
+}
+
+function showSaved(msgDiv, m) {
+  if (!m.thinking && !(m.steps && m.steps.length)) return;
+  const p = thinkPanel(msgDiv, false);
+  for (const st of (m.steps || [])) {
+    if (st.type === "thinking") p.think(st.text); else p.step(stepText(st));
+  }
+  if (!(m.steps || []).some(st => st.type === "thinking") && m.thinking) p.think(m.thinking);
+  p.summary.textContent = "Thinking and steps";
 }
 
 async function loadSessions() {
@@ -102,13 +170,27 @@ async function loadSessions() {
   for (const s of sessions) {
     const div = document.createElement("div");
     div.className = "item" + (s.id === sessionId ? " active" : "");
-    div.textContent = s.title || s.id;
+    const txt = document.createElement("div");
+    txt.className = "txt";
+    txt.textContent = s.title || s.id;
     const small = document.createElement("small");
     small.textContent = s.channel + " · " + s.message_count + " msgs · " + fmtTime(s.updated_at);
-    div.appendChild(small);
+    txt.appendChild(small);
+    const del = document.createElement("button");
+    del.className = "del"; del.textContent = "✕"; del.title = "Delete session";
+    del.onclick = (e) => { e.stopPropagation(); deleteSession(s.id, s.title); };
+    div.append(txt, del);
     div.onclick = () => openSession(s.id);
     list.appendChild(div);
   }
+}
+
+async function deleteSession(id, title) {
+  if (!confirm("Delete this session and its messages?\n\n" + (title || id) + "\n\nShared memory is kept.")) return;
+  try {
+    await api("DELETE", "/api/sessions/" + encodeURIComponent(id));
+    if (id === sessionId) newChat(); else loadSessions();
+  } catch (err) { alert("Delete failed: " + err.message); }
 }
 
 async function loadMemory() {
@@ -129,20 +211,46 @@ async function loadMemory() {
   if (!memories.length) { const e = document.createElement("div"); e.className = "mem"; e.textContent = "No memories yet."; list.appendChild(e); }
 }
 
-async function openSession(id) {
+function setSession(id) {
   sessionId = id;
-  $("sid").textContent = "Session " + id;
+  $("sid").textContent = id ? "Session " + id : "New session";
+  $("delBtn").disabled = !id;
+}
+
+async function openSession(id) {
+  setSession(id);
   const { messages } = await api("GET", "/api/sessions/" + encodeURIComponent(id));
   $("log").replaceChildren();
-  for (const m of messages) addMsg(m.role, m.content, m.channel + " · " + fmtTime(m.created_at));
+  for (const m of messages) {
+    const div = addMsg(m.role, m.content, m.channel + " · " + fmtTime(m.created_at));
+    if (m.role === "assistant") showSaved(div, m);
+  }
   loadSessions();
 }
 
 function newChat() {
-  sessionId = null;
-  $("sid").textContent = "New session";
+  setSession(null);
   $("log").innerHTML = '<div class="empty">Send a message to start. Memory is shared with every web and API session.</div>';
   loadSessions().catch(() => {});
+}
+
+// Read server-sent events from a fetch() response.
+async function readEvents(res, onEvent) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+      for (const line of chunk.split("\n")) {
+        if (line.startsWith("data: ")) onEvent(JSON.parse(line.slice(6)));
+      }
+    }
+  }
 }
 
 async function send(e) {
@@ -152,22 +260,51 @@ async function send(e) {
   $("input").value = "";
   $("sendBtn").disabled = true;
   addMsg("user", text);
-  const pending = addMsg("assistant", "Thinking…");
+  const div = addMsg("assistant", "");
+  const answer = div.querySelector(".answer");
+  const panel = thinkPanel(div, true);
+  const t0 = Date.now();
+  const timer = setInterval(() => { panel.summary.textContent = "Thinking… " + Math.round((Date.now() - t0) / 1000) + "s"; }, 500);
+  let final = null, error = null;
   try {
-    const r = await api("POST", "/api/chat", { message: text, session_id: sessionId, channel: "web" });
-    sessionId = r.session_id;
-    $("sid").textContent = "Session " + sessionId;
-    pending.textContent = r.reply;
-    if (r.tools_used && r.tools_used.length) {
-      const m = document.createElement("div"); m.className = "meta";
-      m.textContent = "tools: " + r.tools_used.map(t => t.name).join(", ");
-      pending.appendChild(m);
-    }
+    const headers = { "Content-Type": "application/json" };
+    if (apiKey()) headers["Authorization"] = "Bearer " + apiKey();
+    const res = await fetch("/api/chat/stream", { method: "POST", headers,
+      body: JSON.stringify({ message: text, session_id: sessionId, channel: "web" }) });
+    if (res.status === 401) { askKey(); throw new Error("API key required"); }
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || ("HTTP " + res.status)); }
+    await readEvents(res, (ev) => {
+      if (ev.type === "session") setSession(ev.session_id);
+      else if (ev.type === "thinking") panel.think(ev.text);
+      else if (ev.type === "content") { answer.textContent += ev.text; $("log").scrollTop = $("log").scrollHeight; }
+      else if (ev.type === "tool_call" || ev.type === "tool_result") {
+        // Text the model wrote before a tool call is part of its steps, not the answer.
+        if (answer.textContent.trim()) panel.step("“" + answer.textContent.trim() + "”");
+        answer.textContent = "";
+        panel.step(stepText(ev));
+      }
+      else if (ev.type === "round") {
+        if (answer.textContent.trim()) panel.step("“" + answer.textContent.trim() + "”");
+        answer.textContent = "";
+      }
+      else if (ev.type === "done") final = ev;
+      else if (ev.type === "error") error = ev.error;
+    });
+    if (error) throw new Error(error);
+    if (!final) throw new Error("the connection closed before the answer was complete");
+    answer.textContent = final.reply;
+    const m = document.createElement("div"); m.className = "meta";
+    m.textContent = final.model + " · " + final.seconds + "s" +
+      (final.tools_used.length ? " · tools: " + final.tools_used.map(t => t.name).join(", ") : "");
+    div.appendChild(m);
     loadSessions(); loadMemory();
   } catch (err) {
-    pending.className = "msg error";
-    pending.textContent = "Error: " + err.message;
+    div.className = "msg error";
+    answer.textContent = "Error: " + err.message;
   } finally {
+    clearInterval(timer);
+    if (panel.isEmpty()) panel.el.remove();
+    else { panel.summary.textContent = "Thinking and steps (" + Math.round((Date.now() - t0) / 1000) + "s)"; panel.el.open = false; }
     $("sendBtn").disabled = false;
     $("input").focus();
   }
@@ -179,6 +316,7 @@ $("form").addEventListener("submit", send);
 $("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } });
 $("newBtn").onclick = newChat;
 $("keyBtn").onclick = askKey;
+$("delBtn").onclick = () => { if (sessionId) deleteSession(sessionId, $("sid").textContent); };
 refresh();
 </script>
 </body>

@@ -6,9 +6,10 @@ import datetime
 import json
 import logging
 import threading
+import time
 
 from .config import Config
-from .llm import MiniMaxClient, strip_thinking
+from .llm import MiniMaxClient, split_thinking
 from .memory import MemoryStore
 
 log = logging.getLogger("snatchpark.agent")
@@ -122,11 +123,24 @@ class Agent:
             return f"Error: {exc}"
         return f"Error: unknown tool {name}."
 
-    def chat(self, message: str, session_id: str | None = None, channel: str = "api") -> dict:
+    def chat(self, message: str, session_id: str | None = None, channel: str = "api",
+             on_event=None) -> dict:
+        """Answer one user message.
+
+        on_event(event) gets live events (the answer is then streamed from the model):
+          {"type": "session", "session_id"}            first event
+          {"type": "thinking", "text"}                 a piece of the model's thinking
+          {"type": "content", "text"}                  a piece of the answer
+          {"type": "tool_call", "name", "arguments"}   the agent runs a tool
+          {"type": "tool_result", "name", "result"}    the tool result
+          {"type": "round"}                            the model is called again after tools
+        """
         message = (message or "").strip()
         if not message:
             raise ValueError("message is empty")
         session_id = self.store.ensure_session(session_id, channel, title=message[:80])
+        emit = on_event or (lambda event: None)
+        emit({"type": "session", "session_id": session_id})
 
         with self._session_lock(session_id):
             history = [
@@ -138,33 +152,87 @@ class Agent:
             messages += history
             messages.append({"role": "user", "content": message})
 
-            tools_used = []
-            reply_msg: dict = {}
-            for _ in range(max(1, self.cfg.max_tool_rounds)):
-                reply_msg = self.llm.chat(messages, tools=TOOLS)
+            tools_used, steps, thoughts = [], [], []
+            started = time.time()
+
+            def call_model(tools):
+                router = _ThinkRouter(emit) if on_event else None
+                msg = self.llm.chat(messages, tools=tools, on_delta=router.feed if router else None)
+                thinking, text = split_thinking(msg)
+                if thinking:
+                    thoughts.append(thinking)
+                    steps.append({"type": "thinking", "text": thinking})
+                return msg, text
+
+            reply_msg, text = {}, ""
+            for round_no in range(max(1, self.cfg.max_tool_rounds)):
+                if round_no:
+                    emit({"type": "round"})
+                reply_msg, text = call_model(TOOLS)
                 calls = reply_msg.get("tool_calls") or []
                 if not calls:
                     break
+                # Keep the raw content (with <think>) for models that use interleaved thinking.
                 messages.append(
                     {"role": "assistant", "content": reply_msg.get("content") or "", "tool_calls": calls}
                 )
                 for call in calls:
                     fn = call.get("function") or {}
-                    name = fn.get("name", "")
-                    result = self._run_tool(name, fn.get("arguments", ""), session_id, channel)
+                    name, args = fn.get("name", ""), fn.get("arguments", "")
+                    step = {"type": "tool_call", "name": name, "arguments": args}
+                    steps.append(step)
+                    emit(step)
+                    result = self._run_tool(name, args, session_id, channel)
+                    step = {"type": "tool_result", "name": name, "result": result}
+                    steps.append(step)
+                    emit(step)
                     tools_used.append({"name": name, "result": result})
                     messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": result})
             else:
                 # Tool round limit reached: ask for a final answer without tools.
-                reply_msg = self.llm.chat(messages)
+                emit({"type": "round"})
+                reply_msg, text = call_model(None)
 
-            reply = strip_thinking(reply_msg.get("content") or "") or "(no answer)"
+            reply = text or "(no answer)"
+            meta = {
+                "thinking": "\n\n".join(thoughts),
+                "steps": steps,
+                "model": self.llm.active_model,
+                "seconds": round(time.time() - started, 1),
+            }
             self.store.add_message(session_id, "user", message, channel)
-            self.store.add_message(session_id, "assistant", reply, channel)
+            self.store.add_message(session_id, "assistant", reply, channel, meta)
 
         return {
             "session_id": session_id,
             "reply": reply,
+            "thinking": meta["thinking"],
+            "steps": steps,
+            "model": meta["model"],
+            "seconds": meta["seconds"],
             "memories_used": memory_ids,
             "tools_used": tools_used,
         }
+
+
+class _ThinkRouter:
+    """Sends streamed pieces to on_event. Text inside <think>...</think> in the content goes to "thinking"."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.in_think = False
+
+    def feed(self, kind: str, text: str) -> None:
+        if kind == "thinking":
+            self.emit({"type": "thinking", "text": text})
+            return
+        while text:
+            tag = "</think>" if self.in_think else "<think>"
+            idx = text.find(tag)
+            if idx < 0:
+                self.emit({"type": "thinking" if self.in_think else "content", "text": text})
+                return
+            if idx:
+                self.emit({"type": "thinking" if self.in_think else "content", "text": text[:idx]})
+            self.in_think = not self.in_think
+            text = text[idx + len(tag):]

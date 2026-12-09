@@ -19,7 +19,8 @@ sudo ./install.sh --openrouter-key YOUR_OPENROUTER_KEY   # free cloud models (NV
 sudo ./install.sh --minimax-key YOUR_MINIMAX_KEY         # paid MiniMax API
 ```
 
-- Local: installs Ollama and `granite4.1:3b` (IBM Granite 4.1, 2.1 GB, tool calls). Works with 8 GB RAM, for example an Intel N150. Other model: `--local-model granite4:1b`.
+- Local: installs Ollama and `granite4.2:3b` (IBM Granite 4.2, 2.2 GB, tool calls, shows its thinking). Works with 8 GB RAM, for example an Intel N150. Other model: `--local-model granite4:1b`.
+- Free disk space: `sudo ./install.sh --prune` deletes every Ollama model except the agent's model, and Ollama's GPU libraries if the server has no NVIDIA/AMD GPU (about 2.5 GB).
 - Free key: https://openrouter.ai/keys (no payment needed). Default model `nvidia/nemotron-3-ultra-550b-a55b:free`.
 - Paid key: https://platform.minimax.io. Default model `MiniMax-M3`.
 
@@ -57,6 +58,11 @@ sudo snatchpark memory                # list the shared memory
 sudo snatchpark config                # show the config (secrets hidden)
 ```
 
+## Web chat
+
+- **Thinking**: each answer shows a "Thinking and steps" panel: the model's thinking and the tool calls of the agent. The panel updates live while the model works. Click it to open or close it.
+- **Delete a session**: the ✕ next to a session in the list, or the "Delete session" button at the top. The shared memory is kept.
+
 ## API
 
 Send the key in `Authorization: Bearer KEY` or `X-API-Key: KEY`.
@@ -64,7 +70,8 @@ Send the key in `Authorization: Bearer KEY` or `X-API-Key: KEY`.
 | Method | Path | Use |
 |---|---|---|
 | GET | `/health` | Status and version (no key) |
-| POST | `/api/chat` | `{"message": "...", "session_id": "optional"}` |
+| POST | `/api/chat` | `{"message": "...", "session_id": "optional"}`. The answer has `reply`, `thinking`, `steps` |
+| POST | `/api/chat/stream` | Same body. Server-sent events: `session`, `thinking`, `content`, `tool_call`, `tool_result`, `round`, `done`, `error` |
 | GET | `/api/sessions` | List sessions from web and API |
 | GET / DELETE | `/api/sessions/{id}` | Read or delete one session |
 | GET | `/api/memory?q=words` | List or search the shared memory |
@@ -106,7 +113,7 @@ print(r.choices[0].message.content)
 |---|---|---|---|
 | OpenRouter | Free (`:free` models, rate limited) | `https://openrouter.ai/api/v1` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
 | MiniMax | Paid | `https://api.minimax.io/v1` | `MiniMax-M3` |
-| Local (Ollama) | Free, private, slower | `http://127.0.0.1:11434/v1` | `granite4.1:3b` |
+| Local (Ollama) | Free, private, slower | `http://127.0.0.1:11434/v1` | `granite4.2:3b` |
 
 - If a model is gone (404) or rate limited (429), the agent tries the models in `MINIMAX_FALLBACK_MODELS` in order.
 - If a model does not support tools, the agent answers without the memory tools for that call. Memories in the prompt still work.
@@ -120,7 +127,7 @@ print(r.choices[0].message.content)
 - `install.sh --local` installs Ollama, downloads the model and sets: temperature 0.2, timeout 600 s, history 10 messages.
 - Ollama listens on `127.0.0.1:11434` only. It keeps one model in RAM (`OLLAMA_KEEP_ALIVE=24h`) with an 8K context.
 - Speed: a 3B model answers in some seconds to some tens of seconds on a 4-core CPU. Do not use models above about 4B on 8 GB RAM.
-- Models that fit 8 GB RAM and support tools: `granite4.1:3b` (default), `granite4:3b`, `granite4:1b` (faster), `llama3.2:3b`, `phi4-mini`.
+- Models that fit 8 GB RAM and support tools: `granite4.2:3b` (default, thinking), `granite4.1:3b`, `granite4:3b`, `granite4:1b` (faster), `llama3.2:3b`, `phi4-mini`.
 - `uninstall.sh --purge` also removes Ollama and its models if `install.sh --local` installed Ollama.
 
 ## Development
