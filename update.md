@@ -1,6 +1,15 @@
-# Release notes
+# Change log (all versions)
 
 The project uses semantic versioning: MAJOR.MINOR.PATCH.
+Each fix or change is a pre-release `X.Y.Z-rc.N` with a tag and a GitHub pre-release.
+A production release `X.Y.Z` concludes its pre-releases. Its notes are in `releases.md`.
+
+## v0.7.1-rc.1 — 2026-12-11 (pre-release)
+
+### Changed
+- Release process: each fix or change is a pre-release `X.Y.Z-rc.N`. CI creates its tag and a GitHub pre-release.
+- A production release `X.Y.Z` is made only when the user asks. CI takes its notes from the new `releases.md`.
+- CI runner: GitHub-hosted (`ubuntu-latest`) for a public repository, `self-hosted` for a private repository.
 
 ## v0.7.0 — 2026-12-09
 

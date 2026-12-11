@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     name: Tests (${{ matrix.image }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,7 +27,7 @@ jobs:
 
   install:
     name: Install / uninstall (debian:bookworm)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     container: debian:bookworm
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +69,7 @@ jobs:
 
   local-model:
     name: Local model (Ollama + granite4.2:3b, systemd)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -122,10 +122,10 @@ jobs:
           test ! -e /usr/share/ollama
 
   release:
-    name: GitHub release (creates tag vVERSION if it does not exist)
+    name: GitHub release (creates tag vVERSION; pre-release if VERSION has '-')
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, install, local-model]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Check if the release exists
@@ -148,8 +148,10 @@ jobs:
           mkdir -p dist
           tar --exclude=./.git --exclude=./dist --exclude=./tests --exclude=./.github \
               --transform "s,^\.,snatchpark-${VERSION}," -czf "dist/snatchpark-${VERSION}.tar.gz" .
-          awk -v v="## v${VERSION} " '$0 ~ /^## v/ { p = (index($0, v) == 1) } p' update.md > dist/notes.md
-          test -s dist/notes.md || { echo "No notes for v${VERSION} in update.md"; exit 1; }
+          # Pre-release (X.Y.Z-rc.N): notes from update.md. Production (X.Y.Z): notes from releases.md.
+          case "$VERSION" in *-*) NOTES=update.md ;; *) NOTES=releases.md ;; esac
+          awk -v v="## v${VERSION} " '$0 ~ /^## v/ { p = (index($0, v) == 1) } p' "$NOTES" > dist/notes.md
+          test -s dist/notes.md || { echo "No notes for v${VERSION} in ${NOTES}"; exit 1; }
           cat dist/notes.md
       - name: Publish release
         if: steps.check.outputs.exists == 'false'
@@ -157,5 +159,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${{ steps.check.outputs.version }}"
-          gh release create "v${VERSION}" "dist/snatchpark-${VERSION}.tar.gz" \
+          case "$VERSION" in *-*) KIND=--prerelease ;; *) KIND=--latest ;; esac
+          gh release create "v${VERSION}" "dist/snatchpark-${VERSION}.tar.gz" $KIND \
             --target "${GITHUB_SHA}" --title "SnatchPark AI Agent v${VERSION}" --notes-file dist/notes.md
